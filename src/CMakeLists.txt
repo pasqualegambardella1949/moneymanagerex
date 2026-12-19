@@ -309,6 +309,13 @@ add_executable(${MMEX_EXE} WIN32 MACOSX_BUNDLE
     model/TrxLinkModel.h
     model/TrxModel.cpp
     model/TrxModel.h
+
+    loan/LoanCalculator.cpp
+    loan/LoanCalculator.h
+    loan/LoanModel.cpp
+    loan/LoanModel.h
+    loan/WxLoanDatabase.cpp
+    loan/WxLoanDatabase.h
     model/TrxShareModel.cpp
     model/TrxShareModel.h
     model/TrxSplitModel.cpp

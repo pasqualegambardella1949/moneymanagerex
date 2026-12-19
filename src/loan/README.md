@@ -121,3 +121,48 @@ Before activating a production migration, the canonical definitions and version
 upgrade must be added to the separate MMEX `database` submodule using its
 generation process. Its table definitions and generated headers have deliberately
 not been modified here. No user-facing UI or report change has been made.
+
+## C++ persistence model
+
+`LoanModel.h/.cpp` implements the SQL-backed loan model against the experimental
+tables: create/read/list loans, retrieve actual payment history and linked
+transaction IDs, calculate outstanding principal, and atomically post a payment.
+It validates account currency, scale, open state, categories, payee, dates,
+payment amount, stable occurrence key and payment-to-ledger consistency. It
+rejects unrelated movements on the technical clearing account before posting.
+
+`WxLoanDatabase.h/.cpp` adapts the already-open MMEX wxSQLite3 database.
+The experimental `postUsingTrxModel` entry point saves the normal MMEX
+transactions through the existing TrxModel, inside the loan savepoint. It
+checks locked statement dates and resets the transaction cache after failed
+posting. The caller must pass the same active database used by MMEX's model
+singletons and must not commit inside a posting callback. A failed
+connection-level rollback requires stopping use of the connection.
+
+The source files are listed in the desktop CMake target but the entry point
+is not called by any normal transaction, UI or scheduler. It must not be used
+on a database without the new schema installed by a future migration.
+Group edit/void/restore and protection of linked rows through every existing
+edit/delete/import path are still required; the earlier Python fixture validates
+the design of those operations, not their production implementation. Account
+visibility, report filtering, reconciliation and multi-currency are also
+still unresolved. Independent alteration of a linked row is detected, not
+silently treated as a valid payment.
+
+Run native SQLite integration tests from the repository root (requires SQLite
+development headers and library):
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+    src/loan/LoanCalculator.cpp src/loan/LoanModel.cpp \
+    src/loan/test/LoanModelTest.cpp -lsqlite3 -o loan-model-test
+./loan-model-test
+```
+
+These tests use the real SQLite engine and the existing generated MMEX schema,
+in memory. They exercise the same C++ persistence model, test a mock posting
+writer against the ordinary transaction table, and cover retrieval, full and
+partial repayment, duplicate prevention, rollback after a partial write,
+independent ledger alteration and technical-account protection. The wxSQLite3
+adapter and TrxModel integration require a full desktop build/test; the native
+fixture does not compile or exercise them.
