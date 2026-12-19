@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <set>
 #include <stdexcept>
 
@@ -48,37 +49,31 @@ Id lastId(LoanDatabase& db)
 }
 
 // Unique name in scope of this feature. Nested calls by a writer are forbidden.
-class Savepoint
+// Explicit rollback is important: a destructor cannot report its failure to
+// the caller, which must stop using the connection in that case.
+template<class Operation>
+auto atomicWrite(LoanDatabase& db, Operation operation) -> decltype(operation())
 {
-public:
-    explicit Savepoint(LoanDatabase& db) : m_db(db)
+    db.execute("SAVEPOINT mmex_loan_write");
+    try
     {
-        m_db.execute("SAVEPOINT mmex_loan_write");
+        auto result = operation();
+        db.execute("RELEASE mmex_loan_write");
+        return result;
     }
-    Savepoint(const Savepoint&) = delete;
-    Savepoint& operator=(const Savepoint&) = delete;
-    ~Savepoint()
+    catch (...)
     {
-        if (!m_released)
-        {
-            // Do not release if rollback failed: release could commit incomplete data.
-            try {
-                m_db.execute("ROLLBACK TO mmex_loan_write");
-                m_db.execute("RELEASE mmex_loan_write");
-            } catch (...) {
-                // A failed rollback is a connection-level error; caller must stop using it.
-            }
+        // Never release if ROLLBACK TO failed: release could commit partial data.
+        try {
+            db.execute("ROLLBACK TO mmex_loan_write");
+            db.execute("RELEASE mmex_loan_write");
+        } catch (...) {
+            std::throw_with_nested(LoanRollbackError(
+                "Loan rollback failed; stop using this database connection"));
         }
+        throw;
     }
-    void commit()
-    {
-        m_db.execute("RELEASE mmex_loan_write");
-        m_released = true;
-    }
-private:
-    LoanDatabase& m_db;
-    bool m_released = false;
-};
+}
 
 bool validDate(const std::string& date)
 {
@@ -179,20 +174,20 @@ Id LoanModel::createLoan(const LoanRecord& loan)
         throw std::invalid_argument("Invalid loan definition");
     // Validate supported amortization parameters using the tested calculation engine.
     frenchSchedule(loan.openingPrincipal, loan.annualNominalPercent, loan.remainingMonths);
-    Savepoint transaction(m_db);
-    validateAccounts(loan);
-    if (!m_db.query("SELECT TRANSID FROM CHECKINGACCOUNT_V1 WHERE ACCOUNTID=? OR TOACCOUNTID=? LIMIT 1",
-                   {loan.clearingAccountId, loan.clearingAccountId}).empty())
-        throw std::invalid_argument("New clearing account must have no existing transactions");
-    m_db.execute("INSERT INTO LOAN_V1(NAME,CLEARINGACCOUNTID,FUNDINGACCOUNTID,CURRENCYID,MINORSCALE,"
-          "PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,BASEDATE,OPENINGPRINCIPALMINOR,"
-          "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-          {loan.name,loan.clearingAccountId,loan.fundingAccountId,loan.currencyId,loan.minorScale,
-           loan.payeeId,loan.principalCategoryId,loan.interestCategoryId,loan.baseDate,
-           loan.openingPrincipal,loan.annualNominalPercent,static_cast<Id>(loan.remainingMonths),loan.firstDueDate});
-    const Id id = lastId(m_db);
-    transaction.commit();
-    return id;
+    return atomicWrite(m_db,[&] {
+        validateAccounts(loan);
+        if (!m_db.query("SELECT TRANSID FROM CHECKINGACCOUNT_V1 WHERE ACCOUNTID=? "
+                       "OR (TRANSCODE='Transfer' AND TOACCOUNTID=?) LIMIT 1",
+                       {loan.clearingAccountId, loan.clearingAccountId}).empty())
+            throw std::invalid_argument("New clearing account must have no existing transactions");
+        m_db.execute("INSERT INTO LOAN_V1(NAME,CLEARINGACCOUNTID,FUNDINGACCOUNTID,CURRENCYID,MINORSCALE,"
+              "PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,BASEDATE,OPENINGPRINCIPALMINOR,"
+              "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              {loan.name,loan.clearingAccountId,loan.fundingAccountId,loan.currencyId,loan.minorScale,
+               loan.payeeId,loan.principalCategoryId,loan.interestCategoryId,loan.baseDate,
+               loan.openingPrincipal,loan.annualNominalPercent,static_cast<Id>(loan.remainingMonths),loan.firstDueDate});
+        return lastId(m_db);
+    });
 }
 
 LoanRecord LoanModel::getLoan(Id id)
@@ -206,6 +201,12 @@ std::vector<LoanRecord> LoanModel::listLoans()
     for (const auto& row : m_db.query(std::string("SELECT ")+loanColumns+" FROM LOAN_V1 ORDER BY LOANID"))
         loans.push_back(readLoan(row));
     return loans;
+}
+
+PaymentRecord LoanModel::getPayment(Id paymentId)
+{
+    return readPayment(exactlyOne(m_db.query(std::string("SELECT ")+paymentColumns+
+        " FROM LOANPAYMENT_V1 WHERE PAYMENTID=?", {paymentId})));
 }
 
 std::vector<PaymentRecord> LoanModel::listPayments(Id loanId)
@@ -224,6 +225,14 @@ std::vector<Id> LoanModel::paymentTransactions(Id paymentId)
                                     {paymentId}))
         ids.push_back(number(row[0]));
     return ids;
+}
+
+std::optional<Id> LoanModel::paymentForTransaction(Id transactionId)
+{
+    auto rows = m_db.query("SELECT PAYMENTID FROM LOANPAYMENTTRX_V1 WHERE TRANSID=?",
+                          {transactionId});
+    if (rows.empty()) return std::nullopt;
+    return number(exactlyOne(std::move(rows)).at(0));
 }
 
 void LoanModel::validateGroup(const LoanRecord& loan, const PaymentRecord& payment)
@@ -263,10 +272,10 @@ void LoanModel::validateGroup(const LoanRecord& loan, const PaymentRecord& payme
                 ? payment.principalCategoryId : payment.interestCategoryId;
             if (optionalId(row[9]) != category || optionalId(row[4]) != payment.payeeId)
                 throw std::runtime_error("Incorrect loan expense category or payee");
-            if (!m_db.query("SELECT SPLITTRANSID FROM SPLITTRANSACTIONS_V1 WHERE TRANSID=? LIMIT 1",
-                            {number(row[1])}).empty())
-                throw std::runtime_error("Unexpected split on a loan posting");
         }
+        if (!m_db.query("SELECT SPLITTRANSID FROM SPLITTRANSACTIONS_V1 WHERE TRANSID=? LIMIT 1",
+                        {number(row[1])}).empty())
+            throw std::runtime_error("Unexpected split on a loan posting");
     }
 }
 
@@ -282,52 +291,172 @@ Money LoanModel::outstandingPrincipal(Id loanId)
     return remainingAfterPayments(loan.openingPrincipal,paid);
 }
 
+void LoanModel::validateTechnicalAccount(const LoanRecord& loan)
+{
+    if (!m_db.query(
+        "SELECT t.TRANSID FROM CHECKINGACCOUNT_V1 t "
+        "LEFT JOIN LOANPAYMENTTRX_V1 l ON l.TRANSID=t.TRANSID "
+        "LEFT JOIN LOANPAYMENT_V1 p ON p.PAYMENTID=l.PAYMENTID "
+        "WHERE (t.ACCOUNTID=? OR (t.TRANSCODE='Transfer' AND t.TOACCOUNTID=?)) AND "
+        "COALESCE(t.STATUS,'')<>'V' AND COALESCE(t.DELETEDTIME,'')='' AND "
+        "(p.LOANID IS NULL OR p.LOANID<>?) LIMIT 1",
+        {loan.clearingAccountId,loan.clearingAccountId,loan.id}).empty())
+        throw std::runtime_error("Unlinked transaction on technical loan account");
+}
+
 PaymentReceipt LoanModel::postPayment(Id loanId, const PaymentRequest& request, const PostingWriter& writer)
 {
     if (!writer || request.key.empty() || !validDate(request.date) ||
         (request.installmentNo && *request.installmentNo <= 0))
         throw std::invalid_argument("Invalid loan payment request");
-    Savepoint transaction(m_db);
-    const auto loan = getLoan(loanId);
-    validateAccounts(loan);
-    if (request.date < loan.baseDate)
-        throw std::invalid_argument("Payment precedes loan opening date");
-    // A duplicate occurrence is rejected by the schema before invoking the writer.
-    if (!m_db.query(
-        "SELECT t.TRANSID FROM CHECKINGACCOUNT_V1 t "
-        "LEFT JOIN LOANPAYMENTTRX_V1 l ON l.TRANSID=t.TRANSID "
-        "LEFT JOIN LOANPAYMENT_V1 p ON p.PAYMENTID=l.PAYMENTID "
-        "WHERE (t.ACCOUNTID=? OR t.TOACCOUNTID=?) AND "
-        "COALESCE(t.STATUS,'')<>'V' AND COALESCE(t.DELETEDTIME,'')='' AND "
-        "(p.LOANID IS NULL OR p.LOANID<>?) LIMIT 1",
-        {loan.clearingAccountId,loan.clearingAccountId,loanId}).empty())
-        throw std::runtime_error("Unlinked transaction on technical loan account");
-    const auto plan = planClearingPayment(loan.fundingAccountId,loan.clearingAccountId,
-                                          outstandingPrincipal(loanId),request.split);
-    m_db.execute("INSERT INTO LOANPAYMENT_V1(LOANID,PAYMENTKEY,KIND,INSTALLMENTNO,PAYMENTDATE,"
-        "FUNDINGACCOUNTID,PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,PRINCIPALMINOR,INTERESTMINOR)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        {loanId,request.key,std::string(request.installmentNo?"Scheduled":"Extra"),
-         request.installmentNo?SqlValue(*request.installmentNo):SqlValue(std::monostate{}),
-         request.date,loan.fundingAccountId,loan.payeeId,loan.principalCategoryId,
-         loan.interestCategoryId,request.split.principal,request.split.interest});
-    PaymentRecord payment{lastId(m_db),loanId,request,loan.fundingAccountId,loan.payeeId,
-                          loan.principalCategoryId,loan.interestCategoryId,false};
-    PaymentReceipt receipt{payment.id,plan.remainingPrincipal,{}};
-    for (const auto& p : plan.postings)
-    {
-        const Id id = writer(loan,payment,p);
-        if (id <= 0)
-            throw std::runtime_error("Loan posting failed");
-        m_db.execute("INSERT INTO LOANPAYMENTTRX_V1(PAYMENTID,TRANSID,ROLE) VALUES(?,?,?)",
-                     {payment.id,id,std::string(roleName(p.purpose))});
-        receipt.transactionIds.push_back(id);
-    }
+    return atomicWrite(m_db,[&] {
+        const auto loan = getLoan(loanId);
+        validateAccounts(loan);
+        if (request.date < loan.baseDate)
+            throw std::invalid_argument("Payment precedes loan opening date");
+        validateTechnicalAccount(loan);
+        const auto plan = planClearingPayment(loan.fundingAccountId,loan.clearingAccountId,
+                                              outstandingPrincipal(loanId),request.split);
+        // A duplicate occurrence is rejected by the schema before invoking the writer.
+        m_db.execute("INSERT INTO LOANPAYMENT_V1(LOANID,PAYMENTKEY,KIND,INSTALLMENTNO,PAYMENTDATE,"
+            "FUNDINGACCOUNTID,PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,PRINCIPALMINOR,INTERESTMINOR)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            {loanId,request.key,std::string(request.installmentNo?"Scheduled":"Extra"),
+             request.installmentNo?SqlValue(*request.installmentNo):SqlValue(std::monostate{}),
+             request.date,loan.fundingAccountId,loan.payeeId,loan.principalCategoryId,
+             loan.interestCategoryId,request.split.principal,request.split.interest});
+        PaymentRecord payment{lastId(m_db),loanId,request,loan.fundingAccountId,loan.payeeId,
+                              loan.principalCategoryId,loan.interestCategoryId,false};
+        PaymentReceipt receipt{payment.id,plan.remainingPrincipal,{}};
+        for (const auto& p : plan.postings)
+        {
+            const Id id = writer(loan,payment,p);
+            if (id <= 0)
+                throw std::runtime_error("Loan posting failed");
+            m_db.execute("INSERT INTO LOANPAYMENTTRX_V1(PAYMENTID,TRANSID,ROLE) VALUES(?,?,?)",
+                         {payment.id,id,std::string(roleName(p.purpose))});
+            receipt.transactionIds.push_back(id);
+        }
+        validateGroup(loan,payment);
+        const auto balance = outstandingPrincipal(loanId);
+        if (balance != receipt.remainingPrincipal)
+            throw std::runtime_error("Unexpected principal after posting");
+        return receipt;
+    });
+}
+
+void LoanModel::validateMutablePayment(const LoanRecord& loan, const PaymentRecord& payment)
+{
+    // Validate the historical snapshot, not potentially changed loan defaults.
+    auto snapshot = loan;
+    snapshot.fundingAccountId = payment.fundingAccountId;
+    snapshot.payeeId = payment.payeeId;
+    snapshot.principalCategoryId = payment.principalCategoryId;
+    snapshot.interestCategoryId = payment.interestCategoryId;
+    validateAccounts(snapshot);
+    validateTechnicalAccount(loan);
     validateGroup(loan,payment);
-    const auto balance = outstandingPrincipal(loanId);
-    if (balance != receipt.remainingPrincipal)
-        throw std::runtime_error("Unexpected principal after posting");
-    transaction.commit();
+    // Only plain unreconciled transactions may be edited/voided. Do not lose
+    // reconciled, follow-up, or duplicate flags by treating them as unreconciled.
+    const auto status = std::string(payment.voided ? "V" : "");
+    if (!m_db.query("SELECT t.TRANSID FROM CHECKINGACCOUNT_V1 t "
+        "JOIN LOANPAYMENTTRX_V1 l ON l.TRANSID=t.TRANSID "
+        "WHERE l.PAYMENTID=? AND COALESCE(t.STATUS,'')<>? LIMIT 1",
+        {payment.id,status}).empty())
+        throw std::invalid_argument("Loan payment contains a protected transaction status");
+}
+
+PaymentReceipt LoanModel::updatePayment(const LoanRecord& loan, const PaymentRecord& payment,
+                                        Money availablePrincipal, const PostingUpdater& updater)
+{
+    const auto plan = planClearingPayment(payment.fundingAccountId,loan.clearingAccountId,
+                                          availablePrincipal,payment.request.split);
+    const auto links = m_db.query("SELECT ROLE,TRANSID FROM LOANPAYMENTTRX_V1 WHERE PAYMENTID=?",
+                                  {payment.id});
+    // An edit must not silently add/drop roles, transaction IDs or their metadata.
+    if (links.size() != plan.postings.size())
+        throw std::invalid_argument("Editing the set of loan posting roles is not supported");
+    PaymentReceipt receipt{payment.id,payment.voided?availablePrincipal:plan.remainingPrincipal,{}};
+    for (const auto& posting : plan.postings)
+    {
+        const auto it = std::find_if(links.begin(),links.end(),[&posting](const SqlRow& row) {
+            return str(row.at(0)) == roleName(posting.purpose);
+        });
+        if (it == links.end())
+            throw std::invalid_argument("Editing the set of loan posting roles is not supported");
+        receipt.transactionIds.push_back(number(it->at(1)));
+    }
+
+    m_db.execute("UPDATE LOANPAYMENT_V1 SET PAYMENTDATE=?,PRINCIPALMINOR=?,"
+        "INTERESTMINOR=?,STATE=? WHERE PAYMENTID=?",
+        {payment.request.date,payment.request.split.principal,payment.request.split.interest,
+         std::string(payment.voided?"Voided":"Posted"),payment.id});
+    for (std::size_t i=0; i<plan.postings.size(); ++i)
+        updater(receipt.transactionIds[i],loan,payment,plan.postings[i]);
+
+    validateGroup(loan,payment);
+    if (paymentTransactions(payment.id) != receipt.transactionIds)
+        throw std::runtime_error("Loan posting IDs changed during update");
+    const auto status = std::string(payment.voided?"V":"");
+    if (!m_db.query("SELECT t.TRANSID FROM CHECKINGACCOUNT_V1 t "
+        "JOIN LOANPAYMENTTRX_V1 l ON l.TRANSID=t.TRANSID "
+        "WHERE l.PAYMENTID=? AND COALESCE(t.STATUS,'')<>? LIMIT 1",
+        {payment.id,status}).empty())
+        throw std::runtime_error("Loan posting status was not updated");
+    validateTechnicalAccount(loan);
+    if (outstandingPrincipal(loan.id) != receipt.remainingPrincipal)
+        throw std::runtime_error("Unexpected principal after payment update");
     return receipt;
+}
+
+PaymentReceipt LoanModel::editPayment(Id paymentId, const std::string& date, PaymentSplit split,
+                                      const PostingUpdater& updater)
+{
+    if (!updater || !validDate(date))
+        throw std::invalid_argument("Invalid loan payment edit");
+    return atomicWrite(m_db,[&] {
+        auto payment = getPayment(paymentId);
+        const auto loan = getLoan(payment.loanId);
+        if (payment.voided || date < loan.baseDate)
+            throw std::invalid_argument("Cannot edit voided payment or date before loan opening");
+        validateMutablePayment(loan,payment);
+        // Give back the old principal temporarily for validation of its replacement.
+        // The existing group has been validated; the sum is <= opening principal.
+        const auto available = outstandingPrincipal(loan.id)+payment.request.split.principal;
+        payment.request.date = date;
+        payment.request.split = split;
+        auto receipt = updatePayment(loan,payment,available,updater);
+        return receipt;
+    });
+}
+
+PaymentReceipt LoanModel::setVoided(Id paymentId, bool voided, const PostingUpdater& updater)
+{
+    if (!updater)
+        throw std::invalid_argument("Missing loan posting updater");
+    return atomicWrite(m_db,[&] {
+        auto payment = getPayment(paymentId);
+        const auto loan = getLoan(payment.loanId);
+        if (payment.voided == voided)
+            throw std::invalid_argument("Loan payment already in requested state");
+        validateMutablePayment(loan,payment);
+        const auto outstanding = outstandingPrincipal(loan.id);
+        const auto available = outstanding+(voided?payment.request.split.principal:0);
+        payment.voided = voided;
+        // Restoration is subject to the current balance, including other payments
+        // posted since the cancellation.
+        auto receipt = updatePayment(loan,payment,available,updater);
+        return receipt;
+    });
+}
+
+PaymentReceipt LoanModel::voidPayment(Id paymentId, const PostingUpdater& updater)
+{
+    return setVoided(paymentId,true,updater);
+}
+
+PaymentReceipt LoanModel::restorePayment(Id paymentId, const PostingUpdater& updater)
+{
+    return setVoided(paymentId,false,updater);
 }
 }

@@ -38,6 +38,61 @@ void bind(wxSQLite3Statement& stmt, const SqlRow& params)
         },params[i]);
     }
 }
+
+void requireUnlocked(TrxModel& model, const TrxData& trx)
+{
+    const auto* source = AccountModel::instance().get_idN_data_n(trx.m_account_id);
+    if (!source || model.is_locked(trx))
+        throw std::runtime_error("Loan posting source is missing or locked");
+    if (trx.is_transfer())
+    {
+        const auto* destination = AccountModel::instance().get_idN_data_n(trx.m_to_account_id_n);
+        if (!destination || destination->is_locked_for(trx.m_date()))
+            throw std::runtime_error("Loan transfer destination is missing or locked");
+    }
+}
+
+PostingUpdater existingPostingUpdater(TrxModel& model)
+{
+    return [&model](Id id,const LoanRecord& loan,const PaymentRecord& payment,const Posting& posting) {
+        const auto* existing = model.get_idN_data_n(static_cast<wxLongLong_t>(id));
+        if (!existing || existing->is_deleted())
+            throw std::runtime_error("Missing or deleted loan transaction");
+        // Work on a copy: preserve notes, number, color, tags, attachments and ID.
+        // Keep the original time of day even when moving to a new date.
+        TrxData trx(*existing);
+        requireUnlocked(model,trx);
+        const auto date = wxText(payment.request.date);
+        if (trx.m_isoDate() != date)
+            trx.m_datetime = mmDateTime(date+"T"+trx.m_isoTime());
+        requireUnlocked(model,trx);
+        trx.m_status = TrxStatus(payment.voided?TrxStatus::e_void:TrxStatus::e_unreconciled);
+        trx.m_amount = static_cast<double>(posting.amount)/static_cast<double>(loan.minorScale);
+        if (trx.is_transfer()) trx.m_to_amount = trx.m_amount;
+        const auto* saved = model.save_trx_n(trx);
+        if (!saved || static_cast<Id>(saved->m_id.GetValue()) != id)
+            throw std::runtime_error("MMEX failed to update loan transaction");
+    };
+}
+
+template<class Operation>
+PaymentReceipt withTrxModel(wxSQLite3Database& db, Operation operation)
+{
+    WxLoanDatabase adapter(db);
+    LoanModel model(adapter);
+    auto& trxModel = TrxModel::instance();
+    try
+    {
+        return operation(model,trxModel);
+    }
+    catch (...)
+    {
+        // LoanModel rolls back its savepoint before this catch. TrxModel may
+        // already have cached successful writes that were then rolled back.
+        trxModel.reset_cache();
+        throw;
+    }
+}
 }
 
 SqlRows WxLoanDatabase::query(const std::string& sql, const SqlRow& params)
@@ -81,11 +136,7 @@ void WxLoanDatabase::execute(const std::string& sql, const SqlRow& params)
 
 PaymentReceipt postUsingTrxModel(wxSQLite3Database& db, Id loanId,const PaymentRequest& request)
 {
-    WxLoanDatabase adapter(db);
-    LoanModel model(adapter);
-    auto& trxModel = TrxModel::instance();
-    try
-    {
+    return withTrxModel(db,[&](LoanModel& model,TrxModel& trxModel) {
         return model.postPayment(loanId,request,
             [&trxModel](const LoanRecord& loan,const PaymentRecord& payment,const Posting& posting) {
                 TrxData trx;
@@ -101,25 +152,33 @@ PaymentReceipt postUsingTrxModel(wxSQLite3Database& db, Id loanId,const PaymentR
                      payment.principalCategoryId:payment.interestCategoryId));
                 trx.m_amount = static_cast<double>(posting.amount)/static_cast<double>(loan.minorScale);
                 trx.m_to_amount = transfer?trx.m_amount:0.0;
-                if (trxModel.is_locked(trx))
-                    throw std::runtime_error("Loan posting date is locked");
-                if (transfer)
-                {
-                    const auto* destination = AccountModel::instance().get_idN_data_n(trx.m_to_account_id_n);
-                    if (!destination || destination->is_locked_for(trx.m_date()))
-                        throw std::runtime_error("Loan transfer destination is locked");
-                }
+                requireUnlocked(trxModel,trx);
                 const auto* saved = trxModel.save_trx_n(trx);
                 if (!saved) throw std::runtime_error("MMEX failed to save loan transaction");
                 return static_cast<Id>(saved->m_id.GetValue());
             });
-    }
-    catch (...)
-    {
-        // LoanModel rolls back its savepoint before this catch. TrxModel may
-        // already have cached successful writes that were then rolled back.
-        trxModel.reset_cache();
-        throw;
-    }
+    });
+}
+
+PaymentReceipt editUsingTrxModel(wxSQLite3Database& db, Id paymentId,
+                                 const std::string& date, PaymentSplit split)
+{
+    return withTrxModel(db,[&](LoanModel& model,TrxModel& trxModel) {
+        return model.editPayment(paymentId,date,split,existingPostingUpdater(trxModel));
+    });
+}
+
+PaymentReceipt voidUsingTrxModel(wxSQLite3Database& db, Id paymentId)
+{
+    return withTrxModel(db,[&](LoanModel& model,TrxModel& trxModel) {
+        return model.voidPayment(paymentId,existingPostingUpdater(trxModel));
+    });
+}
+
+PaymentReceipt restoreUsingTrxModel(wxSQLite3Database& db, Id paymentId)
+{
+    return withTrxModel(db,[&](LoanModel& model,TrxModel& trxModel) {
+        return model.restorePayment(paymentId,existingPostingUpdater(trxModel));
+    });
 }
 }

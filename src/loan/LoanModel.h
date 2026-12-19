@@ -7,6 +7,7 @@
 #include "LoanCalculator.h"
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <variant>
 
@@ -25,6 +26,14 @@ public:
     virtual ~LoanDatabase() = default;
     virtual SqlRows query(const std::string& sql, const SqlRow& params = {}) = 0;
     virtual void execute(const std::string& sql, const SqlRow& params = {}) = 0;
+};
+
+// A failed rollback is not an ordinary validation error. Do not keep using
+// the connection for further writes; close/recover it before continuing.
+class LoanRollbackError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
 };
 
 struct LoanRecord
@@ -78,6 +87,11 @@ struct PaymentReceipt
 // The SQL test implementation writes directly only to its isolated fixture.
 using PostingWriter = std::function<Id(const LoanRecord&, const PaymentRecord&, const Posting&)>;
 
+// Update the EXISTING transaction with this ID, keeping unrelated metadata.
+// The payment describes the desired state (voided or posted), date and split.
+// A callback must throw if it cannot save; it must not commit the savepoint.
+using PostingUpdater = std::function<void(Id, const LoanRecord&, const PaymentRecord&, const Posting&)>;
+
 class LoanModel
 {
 public:
@@ -86,14 +100,28 @@ public:
     Id createLoan(const LoanRecord& loan);
     LoanRecord getLoan(Id id);
     std::vector<LoanRecord> listLoans();
+    PaymentRecord getPayment(Id paymentId);
     std::vector<PaymentRecord> listPayments(Id loanId);
     std::vector<Id> paymentTransactions(Id paymentId);
+    std::optional<Id> paymentForTransaction(Id transactionId);
     Money outstandingPrincipal(Id loanId);
     PaymentReceipt postPayment(Id loanId, const PaymentRequest& request, const PostingWriter& writer);
+    // Keep the occurrence key, snapshot categories/accounts and transaction IDs.
+    // For now only edits that retain the original set of posting roles are supported.
+    PaymentReceipt editPayment(Id paymentId, const std::string& date, PaymentSplit split,
+                               const PostingUpdater& updater);
+    // Reversible logical cancellation. A voided occurrence cannot be posted twice.
+    PaymentReceipt voidPayment(Id paymentId, const PostingUpdater& updater);
+    PaymentReceipt restorePayment(Id paymentId, const PostingUpdater& updater);
 
 private:
     LoanDatabase& m_db;
     void validateAccounts(const LoanRecord& loan);
+    void validateTechnicalAccount(const LoanRecord& loan);
     void validateGroup(const LoanRecord& loan, const PaymentRecord& payment);
+    void validateMutablePayment(const LoanRecord& loan, const PaymentRecord& payment);
+    PaymentReceipt updatePayment(const LoanRecord& loan, const PaymentRecord& payment,
+                                 Money availablePrincipal, const PostingUpdater& updater);
+    PaymentReceipt setVoided(Id paymentId, bool voided, const PostingUpdater& updater);
 };
 }

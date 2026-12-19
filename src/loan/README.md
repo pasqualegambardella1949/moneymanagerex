@@ -73,8 +73,8 @@ aggregation. It does not execute MMEX's actual reports or database operations.
    conventions and multi-currency loans when designed.
 
 No database migration, UI changes, scheduled transaction integration, or changes
-to existing transaction handling are made by this prototype. The production
-MMEX build does not use this module yet.
+to existing transaction handling are made by this prototype. The loan sources
+are compiled into MMEX but are not invoked by its normal user-facing flows.
 
 ## Experimental database schema
 
@@ -137,17 +137,56 @@ transactions through the existing TrxModel, inside the loan savepoint. It
 checks locked statement dates and resets the transaction cache after failed
 posting. The caller must pass the same active database used by MMEX's model
 singletons and must not commit inside a posting callback. A failed
-connection-level rollback requires stopping use of the connection.
+connection-level rollback raises a distinct `LoanRollbackError`; the caller
+must stop using the connection and close/recover it before continuing.
 
 The source files are listed in the desktop CMake target but the entry point
 is not called by any normal transaction, UI or scheduler. It must not be used
 on a database without the new schema installed by a future migration.
-Group edit/void/restore and protection of linked rows through every existing
-edit/delete/import path are still required; the earlier Python fixture validates
-the design of those operations, not their production implementation. Account
-visibility, report filtering, reconciliation and multi-currency are also
-still unresolved. Independent alteration of a linked row is detected, not
-silently treated as a valid payment.
+Independent alteration of a linked row is detected, not silently treated as
+a valid payment.
+
+## Payment lifecycle (C++)
+
+The model now provides `getPayment`, `paymentForTransaction`, `editPayment`,
+`voidPayment`, and `restorePayment`. The latter three operate on a complete
+payment group in one SQLite savepoint.
+
+* Editing changes the payment date, principal and interest while preserving
+  the occurrence key, installment number, historical account/category/payee
+  snapshot, transaction IDs and unrelated transaction metadata. The updated
+  principal replaces the old principal instead of being counted twice.
+  An edit that would add or remove a posting role (for example changing a
+  capital-plus-interest payment to principal only) is explicitly rejected.
+  Payments originally made with only one nonzero component can still be
+  edited, voided and restored.
+* Cancellation is a reversible **Void** operation, not a move to the deleted
+  transactions bin or a physical DELETE. Every linked transaction has status
+  `V` and the payment state becomes `Voided`. Its principal no longer reduces
+  the residual liability, its linked cash flows are invalid, and its unique
+  installment/key remains reserved. Use restore, not a second posting.
+* Restoration puts the entire group back into `Posted` / unreconciled status,
+  preserving its IDs and amounts, only if the principal still fits within the
+  current unpaid balance after other payments.
+* Only groups consisting entirely of ordinary unreconciled transactions may
+  be edited or voided; a fully voided group may be restored. Reconciled,
+  follow-up, duplicate, deleted, partially voided or inconsistent groups are
+  rejected. The adapter checks both the original and new transaction dates
+  against account locks, including both ends of a transfer.
+* The adapter entry points `editUsingTrxModel`, `voidUsingTrxModel`, and
+  `restoreUsingTrxModel` update existing `TrxData` through `TrxModel::save_trx_n`
+  and reset its cache on failure. As with posting, callers must pass the active
+  database connection, handle connection-level failure, and refresh journals
+  after success. No ordinary transaction path has been changed yet.
+
+Before enabling the new schema/feature, the existing independent transaction
+edit, delete, purge, restore, status change, bulk edit, import and account
+deletion paths must refuse or route linked records through the loan model.
+`paymentForTransaction` provides the reverse lookup for those guards; it is
+not itself a guard and requires the loan schema. Reconciliation as a group,
+report filtering, account visibility, multi-currency and safe role-changing
+edits remain to be designed. The UI must label cancellation as reversible;
+support for permanent deletion of a linked payment is deliberately deferred.
 
 Run native SQLite integration tests from the repository root (requires SQLite
 development headers and library):
@@ -160,9 +199,13 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
 ```
 
 These tests use the real SQLite engine and the existing generated MMEX schema,
-in memory. They exercise the same C++ persistence model, test a mock posting
-writer against the ordinary transaction table, and cover retrieval, full and
-partial repayment, duplicate prevention, rollback after a partial write,
-independent ledger alteration and technical-account protection. The wxSQLite3
-adapter and TrxModel integration require a full desktop build/test; the native
-fixture does not compile or exercise them.
+in memory. They exercise the same C++ persistence model, test a posting writer
+and updater against the ordinary transaction table, and cover retrieval, full
+and partial repayment, duplicate prevention, rollback after a partial write,
+independent ledger alteration and technical-account protection. Additional
+lifecycle scenarios cover preservation of unrelated records/metadata and IDs,
+editing dates and amounts, cancellation and restoration, protected statuses,
+rejected overpayment and role changes, one-component payments, atomic rollback
+of each lifecycle operation, and explicit handling of a failed rollback.
+The wxSQLite3 adapter and TrxModel integration require a full desktop
+build/test; the native fixture does not compile or exercise them.

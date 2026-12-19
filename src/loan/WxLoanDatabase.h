@@ -27,4 +27,8 @@ private:
 // used by AccountModel and TrxModel. The UI must refresh journals after success.
 PaymentReceipt postUsingTrxModel(wxSQLite3Database& db, Id loanId,
                                  const PaymentRequest& request);
+PaymentReceipt editUsingTrxModel(wxSQLite3Database& db, Id paymentId,
+                                 const std::string& date, PaymentSplit split);
+PaymentReceipt voidUsingTrxModel(wxSQLite3Database& db, Id paymentId);
+PaymentReceipt restoreUsingTrxModel(wxSQLite3Database& db, Id paymentId);
 }

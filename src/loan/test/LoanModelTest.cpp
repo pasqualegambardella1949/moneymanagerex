@@ -77,10 +77,20 @@ public:
     }
     void execute(const std::string& sql,const SqlRow& params={}) override
     {
+        if(failRollback && sql=="ROLLBACK TO mmex_loan_write")
+        {
+            rollbackFailed=true;
+            throw std::runtime_error("Injected connection-level rollback failure");
+        }
+        if(rollbackFailed && sql=="RELEASE mmex_loan_write")
+            releasedAfterFailure=true;
         auto stmt=prepare(sql,params);
         if(sqlite3_step(stmt.get())!=SQLITE_DONE) throw std::runtime_error(sqlite3_errmsg(db));
     }
     Id scalar(const std::string& sql) { return std::get<Id>(query(sql).at(0).at(0)); }
+    bool failRollback=false;
+    bool rollbackFailed=false;
+    bool releasedAfterFailure=false;
 private:
     sqlite3* db=nullptr;
     using Statement=std::unique_ptr<sqlite3_stmt,decltype(&sqlite3_finalize)>;
@@ -145,6 +155,45 @@ struct Fixture
                  transfer?SqlValue(std::monostate{}):SqlValue(category),payment.request.date+"T00:00:00"});
             return db.scalar("SELECT last_insert_rowid()");
         };
+    }
+
+    PostingUpdater updater()
+    {
+        return [this](Id id,const LoanRecord& loan,const PaymentRecord& payment,const Posting& posting) {
+            const bool transfer=posting.type==Posting::Type::Transfer;
+            const double amount=static_cast<double>(posting.amount)/loan.minorScale;
+            db.execute("UPDATE CHECKINGACCOUNT_V1 SET TRANSAMOUNT=?,TOTRANSAMOUNT=?,"
+                       "TRANSDATE=?||substr(TRANSDATE,11),STATUS=? WHERE TRANSID=?",
+                {amount,transfer?SqlValue(amount):SqlValue(std::monostate{}),
+                 payment.request.date,std::string(payment.voided?"V":""),id});
+        };
+    }
+
+    // Include payment details and ledger/link rows so rollback assertions cover
+    // status, date, original IDs, amounts and unrelated transaction metadata.
+    SqlRows snapshot()
+    {
+        auto result=db.query("SELECT * FROM LOANPAYMENT_V1 ORDER BY PAYMENTID");
+        for(const auto& row:db.query("SELECT * FROM LOANPAYMENTTRX_V1 ORDER BY PAYMENTTRXID"))
+            result.push_back(row);
+        for(const auto& row:db.query("SELECT * FROM CHECKINGACCOUNT_V1 ORDER BY TRANSID"))
+            result.push_back(row);
+        return result;
+    }
+
+    Money expenses()
+    {
+        return db.scalar("SELECT CAST(ROUND(COALESCE(SUM(TRANSAMOUNT),0)*100) AS INTEGER)"
+                         " FROM CHECKINGACCOUNT_V1 WHERE TRANSCODE='Withdrawal'"
+                         " AND COALESCE(STATUS,'')<>'V' AND COALESCE(DELETEDTIME,'')=''");
+    }
+
+    Money clearingFlow()
+    {
+        return db.scalar("SELECT CAST(ROUND(COALESCE(SUM(CASE WHEN ACCOUNTID=2 THEN -TRANSAMOUNT "
+                         "WHEN TRANSCODE='Transfer' AND TOACCOUNTID=2 THEN TOTRANSAMOUNT ELSE 0 END),0)*100)"
+                         " AS INTEGER) FROM CHECKINGACCOUNT_V1"
+                         " WHERE COALESCE(STATUS,'')<>'V' AND COALESCE(DELETEDTIME,'')=''");
     }
 };
 
@@ -212,6 +261,172 @@ void testTechnicalAccountProtection()
     check(f.db.scalar("SELECT COUNT(*) FROM CHECKINGACCOUNT_V1")==1,"Existing entry untouched");
     check(f.db.scalar("SELECT COUNT(*) FROM LOANPAYMENT_V1")==0,"No inconsistent payment");
 }
+
+void testEditPayment()
+{
+    Fixture f;
+    f.db.execute("INSERT INTO CHECKINGACCOUNT_V1(ACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,"
+                 "STATUS,TRANSDATE,NOTES) VALUES(1,-1,'Withdrawal',10,'R','2026-01-15T00:00:00','Ordinary')");
+    const auto unrelated=f.db.query("SELECT * FROM CHECKINGACCOUNT_V1");
+    const auto first=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{20000,1000}},f.writer());
+    const auto second=f.model.postPayment(f.loanId,{"scheduled:2",2,"2026-03-01",{10000,500}},f.writer());
+    f.db.execute("UPDATE CHECKINGACCOUNT_V1 SET NOTES='Preserve me',TRANSDATE='2026-02-01T12:34:56' "
+                 "WHERE TRANSID=?",{first.transactionIds[0]});
+    const auto later=f.model.getPayment(second.paymentId);
+    auto receipt=f.model.editPayment(first.paymentId,"2026-02-03",{25000,1250},f.updater());
+    check(receipt.transactionIds==first.transactionIds,"Edit preserves transaction IDs");
+    check(receipt.remainingPrincipal==15000,"Edit replaces, not adds, the old principal");
+    check(f.model.outstandingPrincipal(f.loanId)==15000,"Residual after edit");
+    check(f.expenses()==37750,"Updated expenses including unrelated transaction");
+    check(f.clearingFlow()==0,"Edited clearing balance remains zero");
+    auto updated=f.model.getPayment(first.paymentId);
+    check(updated.request.key=="scheduled:1" && updated.request.installmentNo==1,"Stable occurrence");
+    check(updated.request.date=="2026-02-03" && updated.request.split.interest==1250,"Updated metadata");
+    check(f.model.getPayment(second.paymentId).request.split.principal==later.request.split.principal,
+          "Other payment untouched");
+    check(f.db.query("SELECT NOTES,TRANSDATE FROM CHECKINGACCOUNT_V1 WHERE TRANSID=?",
+                     {first.transactionIds[0]})==SqlRows{{std::string("Preserve me"),std::string("2026-02-03T12:34:56")}},
+          "Notes and original time preserved");
+    check(f.db.query("SELECT * FROM CHECKINGACCOUNT_V1 WHERE NOTES='Ordinary'")==unrelated,
+          "Ordinary transactions unchanged");
+    for (auto id:receipt.transactionIds)
+        check(f.model.paymentForTransaction(id)==receipt.paymentId,"Reverse group lookup");
+    check(!f.model.paymentForTransaction(f.db.scalar("SELECT TRANSID FROM CHECKINGACCOUNT_V1 WHERE NOTES='Ordinary'")),
+          "Ordinary transaction has no loan group");
+
+    const auto snapshot=f.snapshot();
+    rejects([&]{f.model.editPayment(first.paymentId,"2026-02-03",{40001,1250},f.updater());});
+    rejects([&]{f.model.editPayment(first.paymentId,"2025-12-31",{25000,1250},f.updater());});
+    rejects([&]{f.model.editPayment(first.paymentId,"2026-02-30",{25000,1250},f.updater());});
+    rejects([&]{f.model.editPayment(first.paymentId,"2026-02-03",{25000,0},f.updater());});
+    check(f.snapshot()==snapshot,"Rejected edits do not change metadata or ledger");
+}
+
+void testVoidRestore()
+{
+    Fixture f;
+    const auto receipt=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{50000,5000}},f.writer());
+    auto cancelled=f.model.voidPayment(receipt.paymentId,f.updater());
+    check(cancelled.remainingPrincipal==50000,"Cancellation restores unpaid loan");
+    check(cancelled.transactionIds==receipt.transactionIds,"Cancellation preserves links");
+    check(f.model.getPayment(receipt.paymentId).voided,"Voided payment state");
+    check(f.db.scalar("SELECT COUNT(*) FROM CHECKINGACCOUNT_V1 WHERE STATUS='V'")==3,"All postings voided");
+    check(f.expenses()==0 && f.clearingFlow()==0,"Voided payment does not enter expenses or clearing balance");
+    check(f.model.outstandingPrincipal(f.loanId)==50000,"Cancelled principal excluded");
+    const auto snapshot=f.snapshot();
+    rejects([&]{f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{50000,5000}},f.writer());});
+    rejects([&]{f.model.voidPayment(receipt.paymentId,f.updater());});
+    rejects([&]{f.model.editPayment(receipt.paymentId,"2026-02-02",{10000,1000},f.updater());});
+    check(f.snapshot()==snapshot,"Voided occurrence cannot be duplicated or edited");
+    const auto extra=f.model.postPayment(f.loanId,{"extra:1",std::nullopt,"2026-02-02",{10000,0}},f.writer());
+    const auto afterExtra=f.snapshot();
+    unsigned calls=0;
+    rejects([&]{f.model.restorePayment(receipt.paymentId,[&](Id,const auto&,const auto&,const auto&){++calls;});});
+    check(calls==0 && f.snapshot()==afterExtra,"Overpaying restore rejected before ledger modification");
+    f.model.voidPayment(extra.paymentId,f.updater());
+    const auto restored=f.model.restorePayment(receipt.paymentId,f.updater());
+    check(restored.remainingPrincipal==0 && restored.transactionIds==receipt.transactionIds,
+          "Restore original payment and IDs");
+    check(!f.model.getPayment(receipt.paymentId).voided && f.expenses()==55000 && f.clearingFlow()==0,
+          "Restored payment enters expenses");
+    rejects([&]{f.model.restorePayment(receipt.paymentId,f.updater());});
+}
+
+void testLifecycleRollback()
+{
+    Fixture f;
+    const auto receipt=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{20000,1000}},f.writer());
+    auto updater=f.updater();
+    unsigned calls=0;
+    PostingUpdater fail=[&](Id id,const auto& l,const auto& p,const auto& row) {
+        updater(id,l,p,row);
+        if(++calls==2) throw std::runtime_error("Injected update failure");
+    };
+    auto snapshot=f.snapshot();
+    rejects([&]{f.model.editPayment(receipt.paymentId,"2026-02-02",{30000,2000},fail);});
+    check(calls==2 && f.snapshot()==snapshot,"Edit rollback restores all rows");
+    calls=0;
+    rejects([&]{f.model.voidPayment(receipt.paymentId,fail);});
+    check(calls==2 && f.snapshot()==snapshot,"Cancellation rollback restores all rows");
+    f.model.voidPayment(receipt.paymentId,updater);
+    snapshot=f.snapshot();
+    calls=0;
+    rejects([&]{f.model.restorePayment(receipt.paymentId,fail);});
+    check(calls==2 && f.snapshot()==snapshot,"Restore rollback restores all rows");
+    // A callback that silently does nothing is also caught by post-validation.
+    rejects([&]{f.model.restorePayment(receipt.paymentId,[](Id,const auto&,const auto&,const auto&){});});
+    check(f.snapshot()==snapshot,"Silent callback failure rolled back");
+    check(f.model.outstandingPrincipal(f.loanId)==50000,"Rollback leaves debt unchanged");
+}
+
+void testLifecycleProtection()
+{
+    Fixture f;
+    const auto receipt=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{20000,1000}},f.writer());
+    unsigned calls=0;
+    PostingUpdater forbid=[&](Id,const auto&,const auto&,const auto&){++calls;};
+    for (const auto* status:{"R","F","D","V"})
+    {
+        f.db.execute("UPDATE CHECKINGACCOUNT_V1 SET STATUS=? WHERE TRANSID=?",
+                     {std::string(status),receipt.transactionIds[1]});
+        const auto snapshot=f.snapshot();
+        rejects([&]{f.model.editPayment(receipt.paymentId,"2026-02-02",{30000,2000},forbid);});
+        rejects([&]{f.model.voidPayment(receipt.paymentId,forbid);});
+        check(calls==0 && f.snapshot()==snapshot,"Protected or partially voided group cannot change");
+    }
+    f.db.execute("UPDATE CHECKINGACCOUNT_V1 SET STATUS='' WHERE TRANSID=?",{receipt.transactionIds[1]});
+    f.db.execute("INSERT INTO CHECKINGACCOUNT_V1(ACCOUNTID,PAYEEID,TRANSCODE,TRANSAMOUNT,STATUS)"
+                 " VALUES(2,-1,'Deposit',10,'')");
+    const auto snapshot=f.snapshot();
+    rejects([&]{f.model.voidPayment(receipt.paymentId,forbid);});
+    check(calls==0 && f.snapshot()==snapshot,"Unlinked technical movements prevent cancellation");
+}
+
+void testSingleComponentPayments()
+{
+    Fixture f;
+    const auto interest=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{0,5000}},f.writer());
+    check(interest.transactionIds.size()==1,"Interest-only posting");
+    const auto edited=f.model.editPayment(interest.paymentId,"2026-02-02",{0,2500},f.updater());
+    check(edited.remainingPrincipal==50000 && f.expenses()==2500,"Interest-only edit");
+    f.model.voidPayment(interest.paymentId,f.updater());
+    f.model.restorePayment(interest.paymentId,f.updater());
+    check(f.expenses()==2500,"Interest-only restore");
+    const auto principal=f.model.postPayment(f.loanId,{"extra:1",std::nullopt,"2026-02-03",{20000,0}},f.writer());
+    check(principal.transactionIds.size()==2,"Principal-only posting");
+    f.model.editPayment(principal.paymentId,"2026-02-04",{10000,0},f.updater());
+    check(f.model.outstandingPrincipal(f.loanId)==40000 && f.expenses()==12500,"Principal-only edit");
+    f.model.voidPayment(principal.paymentId,f.updater());
+    f.model.restorePayment(principal.paymentId,f.updater());
+    check(f.model.outstandingPrincipal(f.loanId)==40000 && f.clearingFlow()==0,"Principal-only restore");
+    const auto snapshot=f.snapshot();
+    rejects([&]{f.model.editPayment(interest.paymentId,"2026-02-02",{10000,0},f.updater());});
+    check(f.snapshot()==snapshot,"Role-changing edit rejected");
+}
+
+void testRollbackFailureIsReported()
+{
+    Fixture f;
+    const auto receipt=f.model.postPayment(f.loanId,{"scheduled:1",1,"2026-02-01",{20000,1000}},f.writer());
+    const auto snapshot=f.snapshot();
+    f.db.failRollback=true;
+    bool reported=false;
+    auto updater=f.updater();
+    try {
+        f.model.voidPayment(receipt.paymentId,[&](Id id,const auto& l,const auto& p,const auto& row) {
+            updater(id,l,p,row);
+            throw std::runtime_error("Injected posting error");
+        });
+    } catch (const LoanRollbackError&) {
+        reported=true;
+    }
+    check(reported && f.db.rollbackFailed,"Connection-level rollback failure reported");
+    check(!f.db.releasedAfterFailure,"Failed rollback must not release and possibly commit");
+    // Test fixture recovery only: the production caller must close/recover the
+    // connection and must not resume writing after this distinct error.
+    f.db.script("ROLLBACK");
+    check(f.snapshot()==snapshot,"Connection recovery rolls back partial update");
+}
 }
 
 int main()
@@ -220,7 +435,13 @@ int main()
         testPostAndRead();
         testAtomicityAndDuplicates();
         testTechnicalAccountProtection();
-        std::cout<<"PASS: native SQLite C++ loan-model integration tests (3 scenario suites)\n";
+        testEditPayment();
+        testVoidRestore();
+        testLifecycleRollback();
+        testLifecycleProtection();
+        testSingleComponentPayments();
+        testRollbackFailureIsReported();
+        std::cout<<"PASS: native SQLite C++ loan-model integration tests (9 scenario suites)\n";
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<"FAIL: "<<e.what()<<'\n';
