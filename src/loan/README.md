@@ -75,3 +75,49 @@ aggregation. It does not execute MMEX's actual reports or database operations.
 No database migration, UI changes, scheduled transaction integration, or changes
 to existing transaction handling are made by this prototype. The production
 MMEX build does not use this module yet.
+
+## Experimental database schema
+
+The next prototype step adds `LoanSchema.sql` and
+`test/LoanSchemaTest.py`. The schema is not applied on startup and does
+not change MMEX's database version (currently 21).
+
+| Table | Responsibility |
+| --- | --- |
+| LOAN_V1 | Loan parameters, baseline outstanding principal, currency, linked bank and zero-balance clearing account, default categories |
+| LOANPAYMENT_V1 | One payment event, actual principal/interest in integer minor units, date, snapshot of payment categories and funding account, stable occurrence key and installment number |
+| LOANPAYMENTTRX_V1 | One link per posted transaction, with unique roles within the payment and no reuse of transaction IDs |
+
+The outstanding liability is the positive baseline principal minus the sum of
+principal from fully valid posted payment groups. Display it as negative when
+computing liabilities. No additional withdrawal or deposit changes the liability.
+Do not overwrite the baseline or count the clearing account's balance as debt.
+Planned installment dates and future projections do not reduce outstanding debt.
+Cash-flow reports should show both payment categories by default, with a separate
+opt-in debt-residual display. Net worth must incorporate the liability once.
+
+Test using Python 3 (standard library only):
+
+```sh
+python3 src/loan/test/LoanSchemaTest.py
+```
+
+This applies the proposed schema to a fresh **in-memory** database created
+from MMEX's actual `src/table/tables_en.sql`, with foreign keys enabled.
+It exercises atomic posting and rollback, duplicate occurrence protection,
+partial and interest-only payments, edit/void/restore of unreconciled groups,
+and integrity checks for independent modification or partial voiding.
+
+The Python reference writer is test code, not a component of MMEX. The actual
+application needs corresponding C++ transactions, validation and lifecycle
+hooks. Do not execute the experimental schema against a real .mmb file.
+SQLite foreign keys are enabled in the fixture; the application must not rely
+on them being enabled today. Existing database records and schema version are
+tested for preservation. Changing loan currency or clearing account after
+posting is not supported. The production integration must guard this, reconcile
+as a group, and check conversion/rounding at the MMEX numeric boundary.
+
+Before activating a production migration, the canonical definitions and version
+upgrade must be added to the separate MMEX `database` submodule using its
+generation process. Its table definitions and generated headers have deliberately
+not been modified here. No user-facing UI or report change has been made.
