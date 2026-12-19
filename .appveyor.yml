@@ -21,7 +21,11 @@ environment:
   path: '%path%;C:\cygwin64\bin'
   # clcache config
   clcVer: 4.1.0
+  # Remain disabled for dependency builds and normal/release jobs. The loan
+  # development job probes the cache before opting in for MMEX itself.
   CLCACHE_DISABLE: 1
+  MMEX_LOAN_FAST_BUILD: '0'
+  MMEX_LOAN_TRY_CLCACHE: '0'
   # libcurl config
   curlVer: 8_5_0
   curldir: C:\curl-$(curlVer)
@@ -48,6 +52,11 @@ init:
 - if %platform:~-2%==64 (set arch=amd64) else (set arch=amd64_x86)
 - set "vcvarsall=%VS170COMNTOOLS%..\..\VC\Auxiliary\Build\vcvarsall.bat"
 - call "%vcvarsall%" %arch%
+# Keep the genuine compiler path before install prepends clcache to PATH.
+- if /i "%APPVEYOR_REPO_TAG%"=="true" set "MMEX_LOAN_FAST_BUILD=0"
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" set "CLCACHE_CL="
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" for /f "delims=" %%c in ('where cl.exe') do
+    if not defined CLCACHE_CL set "CLCACHE_CL=%%c"
 # detect MSVC compiler version
 - for /f "tokens=1,2 delims=." %%a in ('cl 2^>^&1 ^| findstr /r "\<[0-9][0-9]*\.[0-9][0-9]*\."') do (
     for %%c in (%%a%%b) do set "clver=%%c"
@@ -66,6 +75,9 @@ init:
 - echo %APPVEYOR_BUILD_WORKER_IMAGE% %platform% v%comp%%xp% %configuration% %arch%
 # clcache unique directory
 - set "CLCACHE_DIR=C:\clcache-%APPVEYOR_BUILD_WORKER_IMAGE%-%platform%-v%comp%%xp%"
+# Isolate the opt-in experiment from the existing (disabled) cache and other
+# configurations. Never cache build/, generated DB files, or linked binaries.
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" set "CLCACHE_DIR=C:\clcache-mmex-loan-v1-%APPVEYOR_BUILD_WORKER_IMAGE%-%platform%-v%comp%%xp%-%configuration%"
 # prepare cmake options
 - set "gen=17 2022" & set "tool=v%comp%%xp%,host=x64"
 
@@ -76,6 +88,7 @@ cache:
 - '%CLCACHE_DIR% -> ..\MSVC_ver.txt'
 
 install:
+- echo [%DATE% %TIME%] Preparing build dependencies
 # setup clcache
 - nuget install clcache -Version %clcVer% -ExcludeVersion -Verbosity quiet
 - copy clcache\clcache-%clcVer%\clcache.exe clcache\clcache-%clcVer%\cl.exe
@@ -131,12 +144,24 @@ before_build:
 
 build_script:
 - mkdir build & cd build
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" call "%APPVEYOR_BUILD_FOLDER%\util\appveyor-loan-cache.cmd"
 - if %configuration%==Debug
     set "cmake_def=-DCMAKE_INSTALL_DEBUG_LIBRARIES=ON -DCMAKE_INSTALL_DEBUG_LIBRARIES_ONLY=ON"
 - set "cmake_def=%cmake_def% -DCMAKE_PREFIX_PATH=%curlLibFolder% -DwxWidgets_USE_REL_AND_DBG=0"
 - cmake --graphviz=mmex.dot -T %tool% -G "Visual Studio %gen%" %cmake_gen% %cmake_def% ..
-- cmake --build . --target package --config %configuration%
-    -- /maxcpucount /verbosity:minimal /nologo /p:PreferredToolArchitecture=x64
+- echo [%DATE% %TIME%] Building MMEX
+# Build the default target and then package only ZIP for the loan test job.
+# Keep the upstream full package target for other branches and tagged builds.
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" (
+    cmake --build . --config %configuration%
+      -- /maxcpucount /verbosity:minimal /nologo /p:PreferredToolArchitecture=x64
+  ) else (
+    cmake --build . --target package --config %configuration%
+      -- /maxcpucount /verbosity:minimal /nologo /p:PreferredToolArchitecture=x64
+  )
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" echo [%DATE% %TIME%] Creating portable ZIP
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" cpack -G ZIP -C %configuration%
+- echo [%DATE% %TIME%] MMEX build and packaging completed
 
 after_build:
 - clcache -s
@@ -148,6 +173,11 @@ after_build:
         fsutil file createnew "%%~nf%xp%%pkgsuff%\mmexini.db3" 0 &&
         7z a "%%f" "%%~nf%xp%%pkgsuff%\mmexini.db3" &&   
         move "%%f" "..\%%~nf%xp%%pkgsuff%-portable.zip")
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" if not exist "%APPVEYOR_BUILD_FOLDER%\*-portable.zip" exit /b 1
+# No installer is expected in the portable-only job. Preserve its deployment
+# name whenever the full build actually creates one.
+- ps: Get-ChildItem -LiteralPath $env:APPVEYOR_BUILD_FOLDER -Filter '*.exe' -File |
+      ForEach-Object { Push-AppveyorArtifact $_.FullName -FileName $_.Name -DeploymentName installer }
 
 test: off
 
@@ -159,8 +189,6 @@ on_success:
   )
 
 artifacts:
-  - path: '*.exe'
-    name: installer
   - path: '*.zip'
     name: portable
   - path: build\mmex.dot
@@ -177,6 +205,19 @@ deploy:
   on:
     appveyor_repo_tag: true # deploy on tag push only
     configuration: Release  # Debug contains non-redist MS DLLs
+
+# The Windows x64 loan development branch is the only fast-build consumer.
+# Other branches keep both platforms, the normal packaging and cache policy.
+for:
+  - branches:
+      only:
+        - feature/loan-amortization-v2
+    platform:
+      - x64
+    environment:
+      MMEX_LOAN_FAST_BUILD: '1'
+      MMEX_LOAN_TRY_CLCACHE: '1'
+    deploy: off
 
 #notifications:
 #- provider: Slack
