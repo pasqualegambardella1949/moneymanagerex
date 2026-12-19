@@ -61,7 +61,7 @@ init:
 - for /f "tokens=1,2 delims=." %%a in ('cl 2^>^&1 ^| findstr /r "\<[0-9][0-9]*\.[0-9][0-9]*\."') do (
     for %%c in (%%a%%b) do set "clver=%%c"
   )
-- echo %clver% > ..\MSVC_ver.txt
+- echo %clver% %VCToolsVersion% %WindowsSDKVersion% > ..\MSVC_ver.txt
 # Set wxWidgets library paths
 - if %platform:~-2%==64 set wxSuff=_x64
 - set "wxLibFolder=%wxwin%\lib\vc%wxSuff%"
@@ -71,6 +71,11 @@ init:
 - set "curlLibFolder=%curldir%\vc%comp%%xp%%wxSuff%_%configuration%"
 - if %curlStatic%==ON (set curlLibFolder=%curlLibFolder%_lib)
   else (set curlLibFolder=%curlLibFolder%_dll)
+# Dependency cache keys depend on the ABI, versions and build options, not on
+# unrelated edits to this CI file. Increment the key revision if these
+# dependency build commands change in a way not represented in the key.
+- echo wx-v1 %wxVer% %wxShared% %platform% %configuration% %comp% %VCToolsVersion% %WindowsSDKVersion% edge=ON vendor=mmex > ..\MMEX_wx_cache_key.txt
+- echo curl-v1 %curlVer% %curlStatic% %platform% %configuration% %comp% %VCToolsVersion% %WindowsSDKVersion% http-only=ON schannel=ON > ..\MMEX_curl_cache_key.txt
 # Print some info
 - echo %APPVEYOR_BUILD_WORKER_IMAGE% %platform% v%comp%%xp% %configuration% %arch%
 # clcache unique directory
@@ -82,13 +87,28 @@ init:
 - set "gen=17 2022" & set "tool=v%comp%%xp%,host=x64"
 
 cache:
-- '%wxwin%\lib -> .appveyor.yml'
-- '%wxwin%\include -> .appveyor.yml'
-- '%curlLibFolder%'
+- '%wxwin%\lib -> ..\MMEX_wx_cache_key.txt'
+- '%wxwin%\include -> ..\MMEX_wx_cache_key.txt'
+- '%curlLibFolder% -> ..\MMEX_curl_cache_key.txt'
 - '%CLCACHE_DIR% -> ..\MSVC_ver.txt'
 
 install:
 - echo [%DATE% %TIME%] Preparing build dependencies
+# Cache restoration has already run. A cold library build takes ~35 minutes;
+# the combined cold dependency + application compile exceeded the hosted job
+# time limit. Warm the dependency cache in a successful separate job first.
+# Check both headers and real library files, not just existing directories.
+- set "MMEX_REBUILD_WX=0"
+- if not exist "%wxwin%\include\wx\wx.h" set "MMEX_REBUILD_WX=1"
+- if not exist "%wxLibFolder%\wxmsw*_core.lib" set "MMEX_REBUILD_WX=1"
+- if not exist "%wxLibFolder%\wxmsw*_webview.lib" set "MMEX_REBUILD_WX=1"
+- set "MMEX_REBUILD_CURL=0"
+- if not exist "%curlLibFolder%\include\curl\curl.h" set "MMEX_REBUILD_CURL=1"
+- if not exist "%curlLibFolder%\lib\*curl*.lib" set "MMEX_REBUILD_CURL=1"
+- set "MMEX_LOAN_DEPS_ONLY=0"
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" if "%MMEX_REBUILD_WX%"=="1" set "MMEX_LOAN_DEPS_ONLY=1"
+- if "%MMEX_LOAN_FAST_BUILD%"=="1" if "%MMEX_REBUILD_CURL%"=="1" set "MMEX_LOAN_DEPS_ONLY=1"
+- if "%MMEX_LOAN_DEPS_ONLY%"=="1" echo Dependency cache is cold - dependency-only warmup job
 # setup clcache
 - nuget install clcache -Version %clcVer% -ExcludeVersion -Verbosity quiet
 - copy clcache\clcache-%clcVer%\clcache.exe clcache\clcache-%clcVer%\cl.exe
@@ -100,7 +120,7 @@ install:
     set "wxFlags=CPPFLAGS=/arch:SSE CFLAGS=/arch:SSE" &&
     set "cmake_gen=-DCMAKE_GENERATOR_PLATFORM=WIN32"
   ) else (set "cmake_gen=-DCMAKE_GENERATOR_PLATFORM=x64")
-- if not exist "%wxLibFolder%" (
+- if "%MMEX_REBUILD_WX%"=="1" (
     echo Building wxWidgets %wxVer% &&
     (curl -fsSL --fail-early -O %wxURL%/wxWidgets-%wxVer%.7z &&
     7z x -y "-o%wxwin%" wx*-%wxVer%*.7z) &&
@@ -117,7 +137,7 @@ install:
     set "curlConf=-DENABLE_DEBUG=ON" &&
     set "curlFlags=/Z7"
   )
-- if not exist "%curlLibFolder%" (
+- if "%MMEX_REBUILD_CURL%"=="1" (
     echo Building libcurl %curlVer% &
     git clone -q --depth=1 -b curl-%curlVer% --single-branch https://github.com/curl/curl.git %curldir%-src &&
     mkdir %curldir%-src\build && cd %curldir%-src\build &&
@@ -131,6 +151,17 @@ install:
     cmake --build . --target install --config %configuration%
       -- /maxcpucount /verbosity:minimal /nologo /p:PreferredToolArchitecture=x64 %curlFlags%
   )
+# Verify that the cache is complete before marking a warmup job successful.
+- if not exist "%wxwin%\include\wx\wx.h" exit /b 1
+- if not exist "%wxLibFolder%\wxmsw*_core.lib" exit /b 1
+- if not exist "%wxLibFolder%\wxmsw*_webview.lib" exit /b 1
+- if not exist "%curlLibFolder%\include\curl\curl.h" exit /b 1
+- if not exist "%curlLibFolder%\lib\*curl*.lib" exit /b 1
+# appveyor exit finalizes successful jobs, including cache save, by default.
+# A warmup is deliberately not a package build; rerun the SAME commit afterwards.
+- if "%MMEX_LOAN_DEPS_ONLY%"=="1" echo [%DATE% %TIME%] DEPENDENCY CACHE WARMUP COMPLETE - rebuild this commit to produce the portable ZIP
+- if "%MMEX_LOAN_DEPS_ONLY%"=="1" set "APPVEYOR_SKIP_FINALIZE_ON_EXIT="
+- if "%MMEX_LOAN_DEPS_ONLY%"=="1" appveyor exit
 
 before_build:
 - cd %APPVEYOR_BUILD_FOLDER%

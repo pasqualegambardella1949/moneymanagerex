@@ -28,10 +28,28 @@ original disabled-cache policy. These changes do not modify loan code.
 
 ## Measuring build time
 
-The first successful experimental run fills the compiler cache. Editing
-`.appveyor.yml` also invalidates the existing wxWidgets cache because the
-original cache entries depend on that file. A cold build may therefore
-be slower. Do not compare it directly with subsequent warm builds.
+The first experimental run (30267e5) reached the hosted job time limit:
+the log shows ~35 minutes rebuilding wxWidgets and curl, then application
+compilation until 59:46, without a new compiler error. The clcache probe
+succeeded, but neither a package nor final cache statistics were produced.
+
+Cold dependency builds are now explicitly staged. If the loan job detects
+missing dependency headers/libraries after cache restoration, it installs
+the dependencies, verifies their files, and exits successfully with
+`appveyor exit` so AppVeyor still runs finalization and saves the cache.
+The log says `DEPENDENCY CACHE WARMUP COMPLETE`. This job intentionally
+has no MMEX artifact: rebuild the **same commit** to compile and package
+using the restored dependency caches. A job with warm dependencies
+continues directly to MMEX and the compiler-cache probe.
+
+The dependency caches now use stable keys generated during init, based
+on their versions, architecture, toolset/SDK, configuration and build
+options. Increment the key revision if library build flags change outside
+the represented options. Ordinary commits or unrelated edits to the CI
+configuration no longer intentionally invalidate these dependency caches.
+The compiler cache remains separate. Only a completed real MMEX build
+establishes its application hit rate; do not treat a successful warmup as
+a compiled application or compare the cold and warm durations directly.
 
 Compare runs using the timestamped "Building MMEX" and "Creating portable
 ZIP" markers and the final `clcache -s` statistics. A warm cache only helps
