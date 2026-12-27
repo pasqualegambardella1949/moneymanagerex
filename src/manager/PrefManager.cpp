@@ -24,6 +24,10 @@
 #include "base/_constants.h"
 #include "util/mmPath.h"
 #include "util/mmImage.h"
+#include "util/mmNativePaletteChrome.h"
+#include <wx/listbook.h>
+#include <wx/listctrl.h>
+#include <wx/spinctrl.h>
 #include "util/_util.h"
 
 #include "model/PrefModel.h"
@@ -37,6 +41,23 @@
 #include "pref/OtherPref.h"
 #include "pref/TrxPref.h"
 #include "pref/ViewPref.h"
+
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+namespace
+{
+void ApplyPreferenceSpinColours(wxWindow& parent, const mmComboBoxPalette& palette)
+{
+    for (auto* child : parent.GetChildren()) {
+        if (auto* spin = dynamic_cast<wxSpinCtrl*>(child)) {
+            spin->SetBackgroundColour(palette.PaletteFieldColour(spin->IsEnabled()));
+            spin->SetForegroundColour(palette.PaletteTextColour(spin->IsEnabled()));
+        } else {
+            ApplyPreferenceSpinColours(*child, palette);
+        }
+    }
+}
+}
+#endif
 
 static const wxArrayString s_pagetitle = {
     _n("General"), _n("View"), _n("Dashboard"), _n("Transactions"), _n("Attachments"), _n("Network"), _n("PocketBase"), _n("Other")
@@ -73,6 +94,16 @@ bool PrefManager::Create(wxWindow* parent
 
     CreateControls();
     mmThemeAutoColour(this);
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+    const mmComboBoxPalette palette(true, false, true);
+    if (palette.UsesSelectionPalette()) {
+        auto* selector = m_listbook->GetListView();
+        selector->SetBackgroundColour(palette.PalettePopupColour());
+        selector->SetForegroundColour(palette.PaletteTextColour());
+        mmNativePalette::ApplySelection(*selector, palette, false);
+        ApplyPreferenceSpinColours(*this, palette);
+    }
+#endif
     GetSizer()->Fit(this);
     GetSizer()->SetSizeHints(this);
     this->SetInitialSize();

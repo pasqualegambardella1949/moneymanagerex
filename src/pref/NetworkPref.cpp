@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "base/_defs.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 #include <wx/hyperlink.h>
 #include <wx/spinctrl.h>
 #include <wx/sstream.h>
@@ -77,14 +80,14 @@ void NetworkPref::Create()
 
     WebAppStaticBoxSizerGrid->Add(new wxStaticText(WebAppStaticBox, wxID_STATIC, _t("URL")), g_flagsH);
     wxString WebAppURL = InfoModel::instance().getString("WEBAPPURL", "");
-    wxTextCtrl* WebAppURLTextCtr = new wxTextCtrl(WebAppStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_WEBAPPURL,
+    wxTextCtrl* WebAppURLTextCtr = mmCreatePaletteText(WebAppStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_WEBAPPURL,
         WebAppURL, wxDefaultPosition, wxSize(300, -1));
     mmToolTip(WebAppURLTextCtr, _t("Specify the Web App URL without final slash"));
     WebAppStaticBoxSizerGrid->Add(WebAppURLTextCtr, 1, wxEXPAND | wxALL, 5);
 
     WebAppStaticBoxSizerGrid->Add(new wxStaticText(WebAppStaticBox, wxID_STATIC, _t("GUID")), g_flagsH);
     wxString WebAppGUID = InfoModel::instance().getString("WEBAPPGUID", "");
-    wxTextCtrl* WebAppGUIDTextCtr = new wxTextCtrl(WebAppStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_WEBAPPGUID,
+    wxTextCtrl* WebAppGUIDTextCtr = mmCreatePaletteText(WebAppStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_WEBAPPGUID,
         WebAppGUID, wxDefaultPosition, wxSize(300, -1));
     mmToolTip(WebAppGUIDTextCtr, _t("Specify the Web App GUID"));
     WebAppGUIDTextCtr->SetHint("{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}");
@@ -99,7 +102,7 @@ void NetworkPref::Create()
     networkPanelSizer->Add(proxyStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
     wxString proxyName = SettingModel::instance().getString("PROXYIP", "");
-    m_proxy_address = new wxTextCtrl(proxyStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_PROXY
+    m_proxy_address = mmCreatePaletteText(proxyStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_PROXY
         , proxyName, wxDefaultPosition, wxSize(150, -1));
     mmToolTip(m_proxy_address, _t("Specify the proxy IP address"));
 
@@ -123,7 +126,7 @@ void NetworkPref::Create()
     wxStaticBoxSizer* usageStaticBoxSizer = new wxStaticBoxSizer(usageStaticBox, wxVERTICAL);
     networkPanelSizer->Add(usageStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_send_data = new wxCheckBox(usageStaticBox, wxID_ANY
+    m_send_data = mmCreateActionControl<wxCheckBox>(usageStaticBox, wxID_ANY
         , _t("Send anonymous statistics usage data"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_send_data->SetValue(PrefModel::instance().getSendUsageStats());
     mmToolTip(m_send_data, _t("Enable to help us sending anonymous data about MMEX usage."));
@@ -135,7 +138,7 @@ void NetworkPref::Create()
     wxStaticBoxSizer* newsStaticBoxSizer = new wxStaticBoxSizer(newsStaticBox, wxVERTICAL);
     networkPanelSizer->Add(newsStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_check_news = new wxCheckBox(newsStaticBox, wxID_ANY
+    m_check_news = mmCreateActionControl<wxCheckBox>(newsStaticBox, wxID_ANY
         , _t("Check for latest news on startup"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_check_news->SetValue(PrefModel::instance().getCheckNews());
     mmToolTip(m_check_news, _t("Enable to allow news to be checked on application start"));
@@ -164,7 +167,7 @@ void NetworkPref::Create()
     wxStaticBoxSizer* updateStaticBoxSizer = new wxStaticBoxSizer(updateStaticBox, wxVERTICAL);
     networkPanelSizer->Add(updateStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_check_update = new wxCheckBox(updateStaticBox, ID_DIALOG_OPTIONS_UPDATES_CHECK
+    m_check_update = mmCreateActionControl<wxCheckBox>(updateStaticBox, ID_DIALOG_OPTIONS_UPDATES_CHECK
         , _t("Check for updates at StartUp"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_check_update->SetValue(GetIniDatabaseCheckboxValue("UPDATECHECK", true));
     mmToolTip(m_check_update, _t("Enable to automatically check if new MMEX version is available at StartUp"));
@@ -172,7 +175,7 @@ void NetworkPref::Create()
     wxArrayString UpdatesType_;
     UpdatesType_.Add(_t("Stable"));
     UpdatesType_.Add(_t("Unstable"));
-    m_update_source = new wxChoice(updateStaticBox, wxID_ANY
+    m_update_source = mmCreatePaletteChoice(updateStaticBox, wxID_ANY
         , wxDefaultPosition,wxDefaultSize, UpdatesType_);
     m_update_source->SetMinSize(wxSize(150, -1));
     m_update_source->SetSelection(SettingModel::instance().getInt("UPDATESOURCE", 0));

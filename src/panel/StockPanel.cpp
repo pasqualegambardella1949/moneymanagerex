@@ -105,7 +105,7 @@ void StockPanel::createControls()
     w_header_title = new wxStaticText(headerPanel, wxID_STATIC, "");
     w_header_title->SetFont(this->GetFont().Larger().Bold());
 
-    w_filter_choice = new wxChoice(headerPanel, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0, nullptr);
+    w_filter_choice = mmCreatePaletteChoice(headerPanel, wxID_ANY);
     w_filter_choice->Append(_t("All"));
     w_filter_choice->Append(_t("Non-Zero Shares"));
     w_filter_choice->SetMinSize(wxSize(150, -1));
@@ -128,7 +128,7 @@ void StockPanel::createControls()
     itemBoxSizerHHeader1->Add(w_header_win, 0, wxALIGN_BOTTOM, 1);
 
     wxStaticText* sfilter = new wxStaticText(headerPanel, wxID_STATIC, "Name:", wxDefaultPosition, wxDefaultSize, wxALIGN_RIGHT);
-    w_nameFilter = new wxTextCtrl(headerPanel, wxID_INDEX, "", wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
+    w_nameFilter = mmCreatePaletteText(headerPanel, wxID_INDEX, "", wxDefaultPosition, wxDefaultSize, wxTE_PROCESS_ENTER);
     w_nameFilter->Bind(wxEVT_TEXT, &StockPanel::onFilterTextChanged, this);
     w_filter_cancel = new wxBitmapButton(headerPanel, wxID_ANY, mmImage::bitmapBundle(mmImage::png::CLEAR, mmImage::bitmapButtonSize));
     w_filter_cancel->Bind(wxEVT_COMMAND_BUTTON_CLICKED, &StockPanel::onFilterCancel, this);

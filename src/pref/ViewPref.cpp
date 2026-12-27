@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "base/_defs.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 #include <wx/colordlg.h>
 
 #include "util/mmImage.h"
@@ -87,7 +90,7 @@ void ViewPref::Create()
     view_accounts.Add(VIEW_ACCOUNTS_OPEN_STR);
     view_accounts.Add(VIEW_ACCOUNTS_FAVORITES_STR);
 
-    m_choice_visible = new wxChoice(viewBox, wxID_ANY);
+    m_choice_visible = mmCreatePaletteChoice(viewBox, wxID_ANY);
     for (const auto& entry : view_accounts) {
         m_choice_visible->Append(wxGetTranslation(entry), new wxStringClientData(entry));
         if (entry == vAccts)
@@ -98,7 +101,7 @@ void ViewPref::Create()
 
     viewChoiceSizer->Add(new wxStaticText(viewBox, wxID_STATIC, _t("Category Delimiter")), g_flagsH);
 
-    m_categ_delimiter_list = new wxComboBox(viewBox, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, {":", ": ", " : ", "-"});
+    m_categ_delimiter_list = mmCreatePaletteCombo(viewBox, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, {":", ": ", " : ", "-"});
     m_categ_delimiter_list->SetValue(InfoModel::instance().getString("CATEG_DELIMITER",":"));
     viewChoiceSizer->Add(m_categ_delimiter_list, g_flagsH);
 
@@ -111,12 +114,12 @@ void ViewPref::Create()
     viewChoiceSizer->Add(new wxButton(viewBox, ID_DIALOG_NAVIGATOR_CONFIG, _t("Edit")), g_flagsH);
 
     viewChoiceSizer->Add(new wxStaticText(viewBox, wxID_STATIC, " "), g_flagsH);  //Placeholder
-    m_navShowCashLedger = new wxCheckBox(viewBox, wxID_ANY, _t("Show cash ledger for portfolios"));
+    m_navShowCashLedger = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Show cash ledger for portfolios"));
     m_navShowCashLedger->SetValue(PrefModel::instance().getShowNavigatorCashLedger());
     viewChoiceSizer->Add(m_navShowCashLedger, g_flagsH);
 
     viewChoiceSizer->Add(new wxStaticText(viewBox, wxID_STATIC, " "), g_flagsH);  //Placeholder
-    m_doPanelResize = new wxCheckBox(viewBox, wxID_ANY, _t("Automatically resize columns to fit panel"));
+    m_doPanelResize = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Automatically resize columns to fit panel"));
     m_doPanelResize->SetValue(PrefModel::instance().getDoPanelResize());
     viewChoiceSizer->Add(m_doPanelResize, g_flagsH);
 
@@ -124,22 +127,22 @@ void ViewPref::Create()
     viewChoiceSizer->AddSpacer(10);
 
     viewChoiceSizer->Add(new wxStaticText(viewBox, wxID_STATIC, _t("Transactions")), g_flagsH);
-    m_doNotColorFuture = new wxCheckBox(viewBox, wxID_ANY, _t("Do not use color for future transactions"));
+    m_doNotColorFuture = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Do not use color for future transactions"));
     m_doNotColorFuture->SetValue(PrefModel::instance().getDoNotColorFuture());
     viewChoiceSizer->Add(m_doNotColorFuture, g_flagsH);
 
     viewChoiceSizer->Add(new wxStaticText(viewBox, wxID_STATIC, " "), g_flagsH);  //Placeholder
-    m_doSpecialColorReconciled = new wxCheckBox(viewBox, wxID_ANY, _t("Emphasize not reconciled transactions"));
+    m_doSpecialColorReconciled = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Emphasize not reconciled transactions"));
     m_doSpecialColorReconciled->SetValue(PrefModel::instance().getDoSpecialColorReconciled());
     viewChoiceSizer->Add(m_doSpecialColorReconciled, g_flagsV);
 
     viewSizer->AddSpacer(10);
 
-    m_showToolTips = new wxCheckBox(viewBox, wxID_ANY, _t("Show Tooltips"));
+    m_showToolTips = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Show Tooltips"));
     m_showToolTips->SetValue(PrefModel::instance().getShowToolTips());
     viewSizer->Add(m_showToolTips, g_flagsV);
 
-    m_showMoneyTips = new wxCheckBox(viewBox, wxID_ANY, _t("Show Money Tips"));
+    m_showMoneyTips = mmCreateActionControl<wxCheckBox>(viewBox, wxID_ANY, _t("Show Money Tips"));
     m_showMoneyTips->SetValue(PrefModel::instance().getShowMoneyTips());
     viewSizer->Add(m_showMoneyTips, g_flagsV);
 
@@ -161,7 +164,7 @@ void ViewPref::Create()
     theme_mode_values.Add(_t("Light"));
     theme_mode_values.Add(_t("Dark"));
 
-    m_theme_mode = new wxChoice(
+    m_theme_mode = mmCreatePaletteChoice(
         uiBox, wxID_RESIZE_FRAME, wxDefaultPosition, wxDefaultSize,
         theme_mode_values
     );
@@ -197,7 +200,7 @@ void ViewPref::Create()
     font_choice.Add(_t("Large"));
     font_choice.Add(_t("Huge"));
 
-    m_font_size_chooser = new wxChoice(
+    m_font_size_chooser = mmCreatePaletteChoice(
         uiBox, wxID_RESIZE_FRAME, wxDefaultPosition, wxDefaultSize,
         font_choice
     );
@@ -223,9 +226,9 @@ void ViewPref::Create()
         _n("Huge (48 px)")
     };
 
-    m_toolbar_icon_size = new wxChoice(uiBox, wxID_RESIZE_FRAME);
-    m_navigation_icon_size = new wxChoice(uiBox, wxID_RESIZE_FRAME);
-    m_others_icon_size = new wxChoice(uiBox, wxID_RESIZE_FRAME);
+    m_toolbar_icon_size = mmCreatePaletteChoice(uiBox, wxID_RESIZE_FRAME);
+    m_navigation_icon_size = mmCreatePaletteChoice(uiBox, wxID_RESIZE_FRAME);
+    m_others_icon_size = mmCreatePaletteChoice(uiBox, wxID_RESIZE_FRAME);
 
     for (const auto& entry : settings_choice) {
         m_toolbar_icon_size->Append(wxGetTranslation(entry), new wxStringClientData(entry));

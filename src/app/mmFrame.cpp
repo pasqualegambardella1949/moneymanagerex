@@ -904,6 +904,9 @@ void mmFrame::createControls()
     //m_nav_tree_ctrl->SetImages(mmImage::navtree_bitmapBundle_a(navIconSize));
     m_nav_tree_ctrl->SetImages(NavTreeIconImages::instance().getList(navIconSize));
     m_nav_tree_ctrl->SetIndent(10);
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+    mmNativePalette::ApplySelection(*m_nav_tree_ctrl, navPalette, true);
+#endif
 
     m_nav_tree_ctrl->Connect(
         ID_NAVTREECTRL, wxEVT_TREE_SEL_CHANGED,

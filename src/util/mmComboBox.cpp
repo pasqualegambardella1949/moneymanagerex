@@ -110,6 +110,22 @@ mmComboBoxPalette::mmComboBoxPalette([[maybe_unused]] bool requested,
         || !paletteHasContrast(m_text, m_selected) || !paletteHasContrast(m_text, m_button))
         return;
 
+    // A separate selection palette must not alter dashboard totals or the
+    // old colour mapping for themes without these optional metadata values.
+    const auto active = mmImage::explicitThemeColour(mmImage::COLOR_SELECTION_ACTIVE);
+    const auto inactive = mmImage::explicitThemeColour(mmImage::COLOR_SELECTION_INACTIVE);
+    const auto hover = mmImage::explicitThemeColour(mmImage::COLOR_SELECTION_HOVER);
+    m_inactiveSelection = m_selected;
+    m_hover = m_selected;
+    if (active.IsOk() && inactive.IsOk() && hover.IsOk()
+        && paletteHasContrast(m_text, active) && paletteHasContrast(m_text, inactive)
+        && paletteHasContrast(m_text, hover)) {
+        m_selected = active;
+        m_inactiveSelection = inactive;
+        m_hover = hover;
+        m_explicitSelection = true;
+    }
+
     m_disabled = paletteBlend(m_field, m_popup, 50);
     m_disabledText = paletteBlend(m_text, m_disabled, 35);
     m_customFrame = mmImage::customControlRenderingEnabled();
@@ -123,9 +139,10 @@ wxColour mmComboBoxPalette::FrameColour(bool enabled, bool focused, bool hot) co
     if (!enabled)
         return paletteBlend(m_border, m_popup, 45);
     if (focused)
-        return paletteBlend(m_border, m_text, 65);
+        return m_explicitSelection ? paletteBlend(m_selected, m_text, 35)
+                                   : paletteBlend(m_border, m_text, 65);
     if (hot)
-        return paletteBlend(m_border, m_text, 30);
+        return paletteBlend(m_border, m_text, m_explicitSelection ? 15 : 30);
 #else
     (void)enabled; (void)focused; (void)hot;
 #endif
@@ -153,6 +170,32 @@ wxChoice* mmCreatePaletteChoice(wxWindow* parent, wxWindowID id)
     }
 #endif
     return new wxChoice(parent, id);
+}
+
+wxChoice* mmCreatePaletteChoice(wxWindow* parent, wxWindowID id,
+    const wxPoint& pos, const wxSize& size, const wxArrayString& choices)
+{
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+    auto choice = std::make_unique<mmPaletteCombo<wxChoice>>(true);
+    if (choice->UsesComboPalette() && choice->Create(parent, id, pos, size, choices)) {
+        choice->ApplyComboPalette(*choice);
+        return choice.release();
+    }
+#endif
+    return new wxChoice(parent, id, pos, size, choices);
+}
+
+wxComboBox* mmCreatePaletteCombo(wxWindow* parent, wxWindowID id, const wxString& value,
+    const wxPoint& pos, const wxSize& size, const wxArrayString& choices)
+{
+#if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+    auto combo = std::make_unique<mmPaletteCombo<wxComboBox>>(true);
+    if (combo->UsesComboPalette() && combo->Create(parent, id, value, pos, size, choices)) {
+        combo->ApplyComboPalette(*combo);
+        return combo.release();
+    }
+#endif
+    return new wxComboBox(parent, id, value, pos, size, choices);
 }
 
 #if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)

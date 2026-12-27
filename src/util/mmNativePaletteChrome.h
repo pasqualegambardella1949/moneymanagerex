@@ -10,6 +10,7 @@
 #include <commctrl.h>
 #include <oleacc.h>
 #include <memory>
+#include <cstring>
 
 namespace mmNativePalette
 {
@@ -97,6 +98,208 @@ inline void ApplyPopupFrame(HWND hwnd, COLORREF colour)
     RequestRoundedPopup(hwnd);
     if (::SetWindowSubclass(hwnd, PopupFrameProc, 1, static_cast<DWORD_PTR>(colour)))
         PaintPopupFrame(hwnd, colour);
+}
+
+// Selection chrome is scoped to the navigator and settings selector. Keep
+// the native control in charge of selection, focus, images, input and events.
+// Use the native custom-draw HDC, never paint over scrollbars or tracking.
+struct SelectionColours
+{
+    HWND control;
+    bool tree;
+    COLORREF active, inactive, hover, text;
+};
+
+inline COLORREF SelectionBackground(const SelectionColours& c, bool selected)
+{
+    return !selected ? c.hover : ::GetFocus() == c.control ? c.active : c.inactive;
+}
+
+inline void DrawTreeSelection(const NMCUSTOMDRAW& draw, const SelectionColours& c)
+{
+    const auto item = reinterpret_cast<HTREEITEM>(draw.dwItemSpec);
+    if (!item || !draw.hdc || !::IsWindowEnabled(c.control))
+        return;
+    wchar_t text[2048]{};
+    TVITEMW info{};
+    info.mask = TVIF_TEXT | TVIF_STATE;
+    info.hItem = item;
+    info.stateMask = TVIS_SELECTED | TVIS_BOLD | TVIS_CUT;
+    info.pszText = text;
+    info.cchTextMax = static_cast<int>(sizeof(text) / sizeof(text[0]));
+    if (!::SendMessageW(c.control, TVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&info))
+        || (info.state & TVIS_CUT))
+        return;
+    const bool selected = (info.state & TVIS_SELECTED) != 0;
+    if (!selected && !(draw.uItemState & CDIS_HOT))
+        return;
+    // TVM_GETITEMRECT takes the item handle in the first bytes of RECT.
+    // Copy rather than type-pun; TRUE requests only the text label.
+    RECT rect{};
+    std::memcpy(&rect, &item, sizeof(item));
+    if (!::SendMessageW(c.control, TVM_GETITEMRECT, TRUE, reinterpret_cast<LPARAM>(&rect))
+        || ::IsRectEmpty(&rect))
+        return;
+    HDC dc = draw.hdc;
+    const int saved = ::SaveDC(dc);
+    if (!saved)
+        return;
+    ::IntersectClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
+    const auto font = reinterpret_cast<HFONT>(::SendMessageW(c.control, WM_GETFONT, 0, 0));
+    HFONT bold = nullptr;
+    if (font) {
+        LOGFONTW lf{};
+        if ((info.state & TVIS_BOLD) && ::GetObjectW(font, sizeof(lf), &lf)) {
+            lf.lfWeight = FW_BOLD;
+            bold = ::CreateFontIndirectW(&lf);
+        }
+        ::SelectObject(dc, bold ? bold : font);
+    }
+    Fill(dc, rect, SelectionBackground(c, selected));
+    ::SetTextColor(dc, c.text);
+    ::SetBkMode(dc, TRANSPARENT);
+    RECT label = rect;
+    label.left += 2;
+    ::DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (selected && ::GetFocus() == c.control
+        && !(::SendMessageW(c.control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+        ::DrawFocusRect(dc, &rect);
+    ::RestoreDC(dc, saved);
+    if (bold) ::DeleteObject(bold);
+}
+
+inline bool GetListItemRect(HWND list, int index, LONG kind, RECT& rect)
+{
+    rect.left = kind;
+    return ::SendMessageW(list, LVM_GETITEMRECT, index, reinterpret_cast<LPARAM>(&rect))
+        && !::IsRectEmpty(&rect);
+}
+
+inline void DrawSettingsSelection(const NMCUSTOMDRAW& draw, const SelectionColours& c)
+{
+    // wxListbook uses the icon view. Don't replace report-list drawing:
+    // transactions have their own row attributes, colours and sort geometry.
+    if (!draw.hdc || !::IsWindowEnabled(c.control)
+        || (::GetWindowLongPtrW(c.control, GWL_STYLE) & LVS_TYPEMASK) != LVS_ICON)
+        return;
+    const int index = static_cast<int>(draw.dwItemSpec);
+    const UINT state = static_cast<UINT>(::SendMessageW(c.control, LVM_GETITEMSTATE,
+        index, LVIS_SELECTED | LVIS_FOCUSED | LVIS_CUT));
+    const bool selected = (state & LVIS_SELECTED) != 0;
+    if ((state & LVIS_CUT) || (!selected && !(draw.uItemState & CDIS_HOT)))
+        return;
+
+    RECT bounds{}, icon{}, label{};
+    if (!GetListItemRect(c.control, index, LVIR_BOUNDS, bounds)
+        || !GetListItemRect(c.control, index, LVIR_ICON, icon)
+        || !GetListItemRect(c.control, index, LVIR_LABEL, label))
+        return;
+    wchar_t text[1024]{};
+    LVITEMW item{};
+    item.mask = LVIF_TEXT | LVIF_IMAGE;
+    item.iItem = index;
+    item.pszText = text;
+    item.cchTextMax = static_cast<int>(sizeof(text) / sizeof(text[0]));
+    const auto images = reinterpret_cast<HIMAGELIST>(::SendMessageW(c.control, LVM_GETIMAGELIST, LVSIL_NORMAL, 0));
+    int iw{}, ih{};
+    if (!::SendMessageW(c.control, LVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&item))
+        || item.iImage < 0 || !images || !::ImageList_GetIconSize(images, &iw, &ih)
+        || !iw || !ih)
+        return;
+    HDC dc = draw.hdc;
+    const int saved = ::SaveDC(dc);
+    if (!saved)
+        return;
+    ::IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+    Fill(dc, bounds, SelectionBackground(c, selected));
+    ::ImageList_Draw(images, item.iImage, dc, (icon.left + icon.right - iw) / 2,
+        (icon.top + icon.bottom - ih) / 2, ILD_TRANSPARENT);
+    if (const auto font = reinterpret_cast<HFONT>(::SendMessageW(c.control, WM_GETFONT, 0, 0)))
+        ::SelectObject(dc, font);
+    ::SetTextColor(dc, c.text);
+    ::SetBkMode(dc, TRANSPARENT);
+    ::DrawTextW(dc, text, -1, &label, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+    if (selected && (state & LVIS_FOCUSED) && ::GetFocus() == c.control
+        && !(::SendMessageW(c.control, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+        ::DrawFocusRect(dc, &bounds);
+    ::RestoreDC(dc, saved);
+}
+
+// The parent receives NM_CUSTOMDRAW. Preserve wxWidgets' existing draw
+// notifications and request the additional item postpaint stage only.
+inline LRESULT CALLBACK SelectionParentProc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR id, DWORD_PTR data)
+{
+    auto* colours = reinterpret_cast<SelectionColours*>(data);
+    if (msg == WM_NCDESTROY) {
+        ::RemoveWindowSubclass(hwnd, SelectionParentProc, id);
+        delete colours;
+        return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+    if (msg != WM_NOTIFY || !lParam)
+        return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    const auto* notification = reinterpret_cast<const NMHDR*>(lParam);
+    if (notification->hwndFrom != colours->control || notification->code != NM_CUSTOMDRAW)
+        return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    const auto& draw = *reinterpret_cast<const NMCUSTOMDRAW*>(lParam);
+    const auto stage = draw.dwDrawStage;
+    const LRESULT base = ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    DWORD_PTR current{};
+    if (!::IsWindow(hwnd) || !::GetWindowSubclass(hwnd, SelectionParentProc, id, &current)
+        || current != data || (base & CDRF_SKIPDEFAULT))
+        return base;
+    if (stage == CDDS_PREPAINT)
+        return base | CDRF_NOTIFYITEMDRAW;
+    if (stage == CDDS_ITEMPREPAINT)
+        return base | CDRF_NOTIFYPOSTPAINT;
+    if (stage == CDDS_ITEMPOSTPAINT) {
+        if (colours->tree)
+            DrawTreeSelection(draw, *colours);
+        else
+            DrawSettingsSelection(draw, *colours);
+    }
+    return base;
+}
+
+inline LRESULT CALLBACK SelectionLifetimeProc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR id, DWORD_PTR data)
+{
+    if (msg == WM_NCDESTROY) {
+        const auto parent = reinterpret_cast<HWND>(data);
+        DWORD_PTR current{};
+        if (::IsWindow(parent) && ::GetWindowSubclass(parent, SelectionParentProc, id, &current)
+            && ::RemoveWindowSubclass(parent, SelectionParentProc, id))
+            delete reinterpret_cast<SelectionColours*>(current);
+        ::RemoveWindowSubclass(hwnd, SelectionLifetimeProc, id);
+    }
+    return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+inline void ApplySelection(wxWindow& control, const mmComboBoxPalette& palette, bool tree)
+{
+    if (!palette.UsesSelectionPalette() || control.GetLayoutDirection() == wxLayout_RightToLeft)
+        return;
+    const HWND hwnd = control.GetHWND();
+    const HWND parent = hwnd ? ::GetParent(hwnd) : nullptr;
+    if (!parent)
+        return;
+    const auto id = reinterpret_cast<UINT_PTR>(hwnd);
+    DWORD_PTR existing{};
+    if (::GetWindowSubclass(parent, SelectionParentProc, id, &existing))
+        return;
+    auto colours = std::make_unique<SelectionColours>(SelectionColours{hwnd, tree,
+        RGBColour(palette.PaletteSelectionColour()),
+        RGBColour(palette.PaletteInactiveSelectionColour()),
+        RGBColour(palette.PaletteHoverColour()),
+        RGBColour(palette.PaletteTextColour())});
+    if (!::SetWindowSubclass(parent, SelectionParentProc, id, reinterpret_cast<DWORD_PTR>(colours.get())))
+        return;
+    if (!::SetWindowSubclass(hwnd, SelectionLifetimeProc, id, reinterpret_cast<DWORD_PTR>(parent))) {
+        ::RemoveWindowSubclass(parent, SelectionParentProc, id);
+        return;
+    }
+    colours.release();
+    ::InvalidateRect(hwnd, nullptr, TRUE);
 }
 
 // wxListCtrl::SetHeaderAttr sets the HDC's background colour but the themed

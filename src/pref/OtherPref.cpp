@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "base/_defs.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 #include <wx/spinctrl.h>
 
 #include "util/_util.h"
@@ -80,7 +83,7 @@ void OtherPref::Create()
     //list.Add("https://www.ifcmarkets.co.in/en/market-data/stocks-prices/%s");
 
     wxString stockURL = InfoModel::instance().getString("STOCKURL", mmex::weblink::DefStockUrl);
-    wxComboBox* itemListOfURL = new wxComboBox(stockStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_STOCKURL, ""
+    wxComboBox* itemListOfURL = mmCreatePaletteCombo(stockStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_STOCKURL, ""
         , wxDefaultPosition, wxDefaultSize, list);
     itemListOfURL->SetValue(stockURL);
 
@@ -97,7 +100,7 @@ void OtherPref::Create()
     mmToolTip(m_share_precision, _t("Set the precision for Share prices"));
     share_precision_sizer->Add(m_share_precision, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_refresh_quotes_on_open = new wxCheckBox(stockStaticBox, wxID_REFRESH, _t("Refresh at Startup"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
+    m_refresh_quotes_on_open = mmCreateActionControl<wxCheckBox>(stockStaticBox, wxID_REFRESH, _t("Refresh at Startup"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_refresh_quotes_on_open->SetValue(SettingModel::instance().getBool("REFRESH_STOCK_QUOTES_ON_OPEN", false));
     share_precision_sizer->Add(m_refresh_quotes_on_open, wxSizerFlags(g_flagsH).Border(wxLEFT, 20));
     stockStaticBoxSizer->Add(share_precision_sizer, g_flagsBorder1V);
@@ -109,7 +112,7 @@ void OtherPref::Create()
 
     wxFlexGridSizer* asset_compounding_sizer = new wxFlexGridSizer(0, 3, 0, 0);
     asset_compounding_sizer->Add(new wxStaticText(assetStaticBox, wxID_STATIC, _t("Asset Compounding Period")), g_flagsH);
-    m_asset_compounding = new wxChoice(assetStaticBox, ID_DIALOG_OPTIONS_ASSET_COMPOUNDING);
+    m_asset_compounding = mmCreatePaletteChoice(assetStaticBox, ID_DIALOG_OPTIONS_ASSET_COMPOUNDING);
     for (const auto& a : PrefModel::COMPOUNDING_NAME)
         m_asset_compounding->Append(wxGetTranslation(a.second));
     m_asset_compounding->SetSelection(PrefModel::instance().getAssetCompounding());
@@ -132,14 +135,14 @@ void OtherPref::Create()
     wxStaticBoxSizer* databaseStaticBoxSizer = new wxStaticBoxSizer(databaseStaticBox, wxVERTICAL);
     othersPanelSizer->Add(databaseStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    wxCheckBox* databaseCheckBox = new wxCheckBox(databaseStaticBox, ID_DIALOG_OPTIONS_CHK_BACKUP
+    wxCheckBox* databaseCheckBox = mmCreateActionControl<wxCheckBox>(databaseStaticBox, ID_DIALOG_OPTIONS_CHK_BACKUP
         , _t("Backup database on startup"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     databaseCheckBox->SetValue(GetIniDatabaseCheckboxValue("BACKUPDB", false));
     databaseCheckBox->SetToolTip(_t("When MMEX starts,\n"
         "create the backup database: dbFile_start_YYYY-MM-DD.bak"));
     databaseStaticBoxSizer->Add(databaseCheckBox, g_flagsV);
 
-    wxCheckBox* databaseUpdateCheckBox = new wxCheckBox(databaseStaticBox, ID_DIALOG_OPTIONS_CHK_BACKUP_UPDATE
+    wxCheckBox* databaseUpdateCheckBox = mmCreateActionControl<wxCheckBox>(databaseStaticBox, ID_DIALOG_OPTIONS_CHK_BACKUP_UPDATE
         , _t("Backup database on exit"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     databaseUpdateCheckBox->SetValue(GetIniDatabaseCheckboxValue("BACKUPDB_UPDATE", true));
     databaseUpdateCheckBox->SetToolTip(_t("When MMEX shuts down and changes were made to the database,\n"
@@ -178,7 +181,7 @@ void OtherPref::Create()
     csvStaticBoxSizer->Add(csvStaticBoxSizerGrid, g_flagsV);
 
     csvStaticBoxSizerGrid->Add(new wxStaticText(csvStaticBox, wxID_STATIC, _t("Delimiter")), g_flagsH);
-    wxTextCtrl* textDelimiter4 = new wxTextCtrl(csvStaticBox
+    wxTextCtrl* textDelimiter4 = mmCreatePaletteText(csvStaticBox
         , ID_DIALOG_OPTIONS_TEXTCTRL_DELIMITER4, delimiter);
     mmToolTip(textDelimiter4, _t("Specify the delimiter to use when importing/exporting CSV files"));
     textDelimiter4->SetMaxLength(1);
@@ -190,7 +193,7 @@ void OtherPref::Create()
 
     othersPanelSizer->Add(filterStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_store_account_specific_filter = new wxCheckBox(filterStaticBox, ID_DIALOG_OPTIONS_CHK_FILTER
+    m_store_account_specific_filter = mmCreateActionControl<wxCheckBox>(filterStaticBox, ID_DIALOG_OPTIONS_CHK_FILTER
         , _t("Enable date range filter per account or report"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_store_account_specific_filter->SetValue(PrefModel::instance().getUsePerAccountFilter());
     m_store_account_specific_filter->SetToolTip(_t("Store filter values per account or report and not globally"));

@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "AttachmentPref.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 
 #include "base/mmPlatform.h"
 #include "util/mmPath.h"
@@ -94,7 +97,7 @@ void AttachmentPref::Create()
     list.Add(ATTACHMENTS_FOLDER_DATABASE);
     list.Add(ATTACHMENTS_FOLDER_APPDATA);
 
-    m_attachments_path = new wxComboBox(attachmentStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_ATTACHMENT, "", wxDefaultPosition, wxDefaultSize, list);
+    m_attachments_path = mmCreatePaletteCombo(attachmentStaticBox, ID_DIALOG_OPTIONS_TEXTCTRL_ATTACHMENT, "", wxDefaultPosition, wxDefaultSize, list);
     m_attachments_path->SetMinSize(wxSize(225, -1));
     m_attachments_path->ChangeValue(attachmentFolder);
 
@@ -168,7 +171,7 @@ void AttachmentPref::Create()
     const wxString subFolder = wxString::Format("MMEX_%s_Attachments", wxFileName::FileName(LastDBPath).GetName());
     const wxString cbAttachmentsSubfolder_desc = _t("Create and use Attachments subfolder");
 
-    m_attachments_subfolder = new wxCheckBox(attachmentStaticBox, ID_DIALOG_OPTIONS_CHECKBOX_ATTACHMENTSSUBFOLDER
+    m_attachments_subfolder = mmCreateActionControl<wxCheckBox>(attachmentStaticBox, ID_DIALOG_OPTIONS_CHECKBOX_ATTACHMENTSSUBFOLDER
         , cbAttachmentsSubfolder_desc, wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_attachments_subfolder->SetValue(InfoModel::instance().getBool("ATTACHMENTSSUBFOLDER", true));
     attachmentStaticBoxSizer->Add(m_attachments_subfolder, g_flagsV);
@@ -176,19 +179,19 @@ void AttachmentPref::Create()
 
     attachmentStaticBoxSizer->AddSpacer(20);
 
-    m_delete_attachments = new wxCheckBox(attachmentStaticBox, wxID_ANY,
+    m_delete_attachments = mmCreateActionControl<wxCheckBox>(attachmentStaticBox, wxID_ANY,
         _t("Delete file after import"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_delete_attachments->SetValue(InfoModel::instance().getBool("ATTACHMENTSDELETE", false));
     mmToolTip(m_delete_attachments, _t("Select to delete file after import in attachments archive"));
     attachmentStaticBoxSizer->Add(m_delete_attachments, g_flagsV);
 
-    m_trash_attachments = new wxCheckBox(attachmentStaticBox, wxID_ANY,
+    m_trash_attachments = mmCreateActionControl<wxCheckBox>(attachmentStaticBox, wxID_ANY,
         _t("When remove attachment, move file instead of delete"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_trash_attachments->SetValue(InfoModel::instance().getBool("ATTACHMENTSTRASH", false));
     mmToolTip(m_trash_attachments, _t("Select to don't delete file when attachment is removed, but instead move it to 'Deleted' subfolder"));
     attachmentStaticBoxSizer->Add(m_trash_attachments, g_flagsV);
 
-    m_duplicate_attachments = new wxCheckBox(attachmentStaticBox, wxID_ANY,
+    m_duplicate_attachments = mmCreateActionControl<wxCheckBox>(attachmentStaticBox, wxID_ANY,
         _t("When duplicating transactions duplicate the attachments also"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_duplicate_attachments->SetValue(InfoModel::instance().getBool("ATTACHMENTSDUPLICATE", false));
     mmToolTip(m_trash_attachments, _t("Select if you want to copy the attachments to new transactions when they are duplicated or pasted"));

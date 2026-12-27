@@ -77,6 +77,9 @@ public:
         COLOR_LISTHEADER_FONT,
         COLOR_LISTHEADER_HOVER,
         COLOR_LISTHEADER_BORDER,
+        COLOR_SELECTION_ACTIVE,
+        COLOR_SELECTION_INACTIVE,
+        COLOR_SELECTION_HOVER,
         // The end
         MAX_METADATA
     };
@@ -266,7 +269,7 @@ private:
     static void reverttoDefaultTheme();
 
 public:
-    static bool supportsNativeDarkMode();
+    static bool supportsNativeDarkMode(bool* customNativePalette = nullptr);
     static bool customComboRenderingEnabled();
     static bool customControlRenderingEnabled();
     static bool customActionRenderingEnabled();

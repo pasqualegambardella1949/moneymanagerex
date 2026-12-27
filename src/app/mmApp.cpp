@@ -32,6 +32,7 @@
 #include "base/mmPlatform.h"
 #include "util/mmPath.h"
 #include "util/mmImage.h"
+#include "util/mmNativeAppearance.h"
 #include "util/mmDateRange2.h"
 #include "util/_util.h"
 #include "util/_simple.h"
@@ -251,7 +252,8 @@ bool OnInitImpl(mmApp* app)
 
 #if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
     // Only compatible themes may change the native Windows appearance.
-    if (mmImage::supportsNativeDarkMode()) {
+    bool customNativePalette = false;
+    if (mmImage::supportsNativeDarkMode(&customNativePalette)) {
         // Set the native application appearance before constructing any dialogs
         // or the main frame. Theme colours alone do not enable dark MSW controls.
         wxApp::Appearance appearance = wxApp::Appearance::System;
@@ -265,8 +267,21 @@ bool OnInitImpl(mmApp* app)
             default:
                 break;
         }
-        const bool nativeAppearanceEnabled =
-            app->SetAppearance(appearance) == wxApp::AppearanceResult::Ok;
+        bool nativeAppearanceEnabled = false;
+#if !defined(wxUSE_DARK_MODE) || wxUSE_DARK_MODE
+        if (customNativePalette && appearance != wxApp::Appearance::Light
+            && wxTopLevelWindows.empty()) {
+            auto settings = std::make_unique<mmNativeAppearanceSettings>();
+            const int flags = appearance == wxApp::Appearance::Dark
+                ? wxApp::DarkMode_Always : wxApp::DarkMode_Auto;
+            nativeAppearanceEnabled = app->MSWEnableDarkMode(flags, settings.get());
+            if (nativeAppearanceEnabled)
+                settings.release(); // wxWidgets owns it after successful initialization.
+        } else
+#endif
+        {
+            nativeAppearanceEnabled = app->SetAppearance(appearance) == wxApp::AppearanceResult::Ok;
+        }
         setNativeAppearanceEnabled(nativeAppearanceEnabled);
         if (!nativeAppearanceEnabled)
             wxLogDebug("Could not set native Windows appearance; using existing theme handling.");

@@ -87,7 +87,7 @@ class mmPaletteMenuSeparator : public wxMenuItem
 {
 public:
     mmPaletteMenuSeparator(wxMenu* menu, const mmComboBoxPalette& palette)
-        : wxMenuItem(menu, wxID_SEPARATOR), m_line(palette.FrameColour(true, false, true))
+        : wxMenuItem(menu, wxID_SEPARATOR), m_line(palette.FrameColour(true, false, !palette.UsesSelectionPalette()))
     {
         SetBackgroundColour(palette.PaletteFieldColour());
         SetTextColour(palette.PaletteTextColour());

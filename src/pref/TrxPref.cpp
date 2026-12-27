@@ -18,6 +18,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "TrxPref.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 
 #include "base/_defs.h"
 #include <wx/colordlg.h>
@@ -69,14 +72,14 @@ void TrxPref::Create()
     default_values.Add(_t("None"));
     default_values.Add(_t("Last Used"));
 
-    wxChoice* defaultCategoryTransferChoice = new wxChoice(transSettingsStaticBox,
+    wxChoice* defaultCategoryTransferChoice = mmCreatePaletteChoice(transSettingsStaticBox,
         ID_DIALOG_OPTIONS_DEFAULT_TRANSACTION_CATEGORY_TRANSFER,
         wxDefaultPosition, wxDefaultSize,
         default_values
     );
     defaultCategoryTransferChoice->SetSelection(PrefModel::instance().getTransCategoryTransferNone());
 
-    wxChoice* defaultDateChoice = new wxChoice(transSettingsStaticBox,
+    wxChoice* defaultDateChoice = mmCreatePaletteChoice(transSettingsStaticBox,
         ID_DIALOG_OPTIONS_DEFAULT_TRANSACTION_DATE,
         wxDefaultPosition, wxDefaultSize,
         default_values
@@ -84,7 +87,7 @@ void TrxPref::Create()
     defaultDateChoice->SetSelection(PrefModel::instance().getTransDateDefault());
 
     default_values.Add(_t("Unused"));
-    wxChoice* defaultPayeeChoice = new wxChoice(transSettingsStaticBox,
+    wxChoice* defaultPayeeChoice = mmCreatePaletteChoice(transSettingsStaticBox,
         ID_DIALOG_OPTIONS_DEFAULT_TRANSACTION_PAYEE,
         wxDefaultPosition, wxDefaultSize,
         default_values);
@@ -92,14 +95,14 @@ void TrxPref::Create()
 
     default_values[1] = (_t("Last used for payee"));
     default_values.Add(_t("Use default for payee"));
-    wxChoice* defaultCategoryNonTransferChoice = new wxChoice(transSettingsStaticBox,
+    wxChoice* defaultCategoryNonTransferChoice = mmCreatePaletteChoice(transSettingsStaticBox,
         ID_DIALOG_OPTIONS_DEFAULT_TRANSACTION_CATEGORY_NONTRANSFER,
         wxDefaultPosition, wxDefaultSize,
         default_values
     );
     defaultCategoryNonTransferChoice->SetSelection(PrefModel::instance().getTransCategoryNone());
 
-    wxChoice* default_status = new wxChoice(transSettingsStaticBox,
+    wxChoice* default_status = mmCreatePaletteChoice(transSettingsStaticBox,
         ID_DIALOG_OPTIONS_DEFAULT_TRANSACTION_STATUS
     );
     for (int status_id = 0; status_id < TrxStatus::size; ++status_id) {
@@ -130,17 +133,17 @@ void TrxPref::Create()
     wxStaticBoxSizer* transactionCopyStaticBoxSizer = new wxStaticBoxSizer(transactionCopyStaticBox, wxVERTICAL);
     homePanelSizer->Add(transactionCopyStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_use_org_date_copy_paste = new wxCheckBox(transactionCopyStaticBox, wxID_ANY, _t("Use Original Date when Pasting Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
+    m_use_org_date_copy_paste = mmCreateActionControl<wxCheckBox>(transactionCopyStaticBox, wxID_ANY, _t("Use Original Date when Pasting Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_use_org_date_copy_paste->SetValue(GetIniDatabaseCheckboxValue(INIDB_USE_ORG_DATE_COPYPASTE, false));
     mmToolTip(m_use_org_date_copy_paste, _t("Select whether to use the original transaction date or current date when copying/pasting transactions"));
     transactionCopyStaticBoxSizer->Add(m_use_org_date_copy_paste, g_flagsV);
 
-    m_use_org_date_duplicate = new wxCheckBox(transactionCopyStaticBox, wxID_ANY, _t("Use Original Date when Duplicating Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
+    m_use_org_date_duplicate = mmCreateActionControl<wxCheckBox>(transactionCopyStaticBox, wxID_ANY, _t("Use Original Date when Duplicating Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_use_org_date_duplicate->SetValue(GetIniDatabaseCheckboxValue(INIDB_USE_ORG_DATE_DUPLICATE, false));
     mmToolTip(m_use_org_date_duplicate, _t("Select whether to use the original transaction date or current date when duplicating transactions"));
     transactionCopyStaticBoxSizer->Add(m_use_org_date_duplicate, g_flagsV);
 
-    m_use_org_state_duplicate_paste = new wxCheckBox(transactionCopyStaticBox, wxID_ANY, _t("Use Original State when Duplicating or Pasting Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
+    m_use_org_state_duplicate_paste = mmCreateActionControl<wxCheckBox>(transactionCopyStaticBox, wxID_ANY, _t("Use Original State when Duplicating or Pasting Transactions"), wxDefaultPosition, wxDefaultSize, wxCHK_2STATE);
     m_use_org_state_duplicate_paste->SetValue(GetIniDatabaseCheckboxValue(INIDB_USE_ORG_STATE_DUPLICATE_PASTE, true));
     mmToolTip(m_use_org_state_duplicate_paste, _t("Select whether to use the original state or default state when duplicating or copy and paste transactions"));
     transactionCopyStaticBoxSizer->Add(m_use_org_state_duplicate_paste, g_flagsV);
@@ -153,7 +156,7 @@ void TrxPref::Create()
     wxBoxSizer* soundBaseSizer = new wxBoxSizer(wxHORIZONTAL);
     transactionCopyStaticBoxSizer->Add(soundBaseSizer, wxSizerFlags(g_flagsV).Border(wxLEFT, 0));
     soundBaseSizer->Add(new wxStaticText(transactionCopyStaticBox, wxID_STATIC, _t("Transaction Sound")), g_flagsH);
-    m_use_sound = new wxChoice(transactionCopyStaticBox, wxID_STATIC
+    m_use_sound = mmCreatePaletteChoice(transactionCopyStaticBox, wxID_STATIC
         , wxDefaultPosition, wxDefaultSize
         , sounds);
     m_use_sound->SetSelection(SettingModel::instance().getInt(INIDB_USE_TRANSACTION_SOUND, 0));
@@ -170,7 +173,7 @@ void TrxPref::Create()
     wxStaticBoxSizer* trxSizer = new wxStaticBoxSizer(trxBox, wxVERTICAL);
     homePanelSizer->Add(trxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_budget_financial_years = new wxCheckBox(
+    m_budget_financial_years = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("View Budgets as Financial Years"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -178,7 +181,7 @@ void TrxPref::Create()
     m_budget_financial_years->SetValue(PrefModel::instance().getBudgetFinancialYears());
     trxSizer->Add(m_budget_financial_years, g_flagsV);
 
-    m_budget_include_transfers = new wxCheckBox(
+    m_budget_include_transfers = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("View Budgets with 'transfer' transactions"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -186,7 +189,7 @@ void TrxPref::Create()
     m_budget_include_transfers->SetValue(PrefModel::instance().getBudgetIncludeTransfers());
     trxSizer->Add(m_budget_include_transfers, g_flagsV);
 
-    m_budget_summary_without_category = new wxCheckBox(
+    m_budget_summary_without_category = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("View Budget Category Report with Summaries"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -195,7 +198,7 @@ void TrxPref::Create()
     trxSizer->Add(m_budget_summary_without_category, g_flagsV);
 
     // Budget Yearly/Monthly relationship if both exist
-    m_budget_override = new wxCheckBox(
+    m_budget_override = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("Override yearly budget with monthly budget"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -205,7 +208,7 @@ void TrxPref::Create()
     trxSizer->Add(m_budget_override, g_flagsV);
 
     // Option to deduct monthly budget from yearly budget for reporting
-    m_budget_deduct_monthly = new wxCheckBox(
+    m_budget_deduct_monthly = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("Subtract monthly budgets from yearly budget in reporting"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -236,14 +239,14 @@ void TrxPref::Create()
     trxChoiceSizer->Add(m_reporting_firstday, g_flagsH);
 
     trxChoiceSizer->Add(new wxStaticText(trxBox, wxID_STATIC, _t("First Weekday")), g_flagsH);
-    m_reporting_first_weekday = new wxChoice(trxBox, wxID_ANY);
+    m_reporting_first_weekday = mmCreatePaletteChoice(trxBox, wxID_ANY);
     m_reporting_first_weekday->Append(wxGetTranslation(g_days_of_week[0]));
     m_reporting_first_weekday->Append(wxGetTranslation(g_days_of_week[1]));
     m_reporting_first_weekday->SetSelection(PrefModel::instance().getReportingFirstWeekday());
     mmToolTip(m_reporting_first_weekday, _t("Adjusts the first day of week for filtering and reporting"));
     trxChoiceSizer->Add(m_reporting_first_weekday, g_flagsH);
 
-    m_ignore_future_transactions = new wxCheckBox(
+    m_ignore_future_transactions = mmCreateActionControl<wxCheckBox>(
         trxBox, wxID_ANY,
         _t("Ignore Future Transactions"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -251,11 +254,11 @@ void TrxPref::Create()
     m_ignore_future_transactions->SetValue(PrefModel::instance().getIgnoreFutureTransactions());
     trxSizer->Add(m_ignore_future_transactions, g_flagsV);
 
-    m_use_trans_date_time = new wxCheckBox(trxBox, wxID_ANY, _t("Use 'Time' in transaction recording/reporting"));
+    m_use_trans_date_time = mmCreateActionControl<wxCheckBox>(trxBox, wxID_ANY, _t("Use 'Time' in transaction recording/reporting"));
     m_use_trans_date_time->SetValue(PrefModel::instance().getUseTransDateTime());
     trxSizer->Add(m_use_trans_date_time, g_flagsV);
 
-    m_treat_date_as_SN = new wxCheckBox(trxBox, wxID_ANY, _t("Sort Date identically to Sequence Number (SN)"));
+    m_treat_date_as_SN = mmCreateActionControl<wxCheckBox>(trxBox, wxID_ANY, _t("Sort Date identically to Sequence Number (SN)"));
     m_treat_date_as_SN->SetValue(PrefModel::instance().getTreatDateAsSN());
     trxSizer->Add(m_treat_date_as_SN, g_flagsV);
 

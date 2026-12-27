@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "base/_constants.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 #include "util/_util.h"
 
 #include "model/PrefModel.h"
@@ -83,7 +86,7 @@ void DashboardPref::Create()
     wxStaticBox* totalsStaticBox = new wxStaticBox(home_panel, wxID_STATIC, _t("Income vs. Expenses"));
     wxStaticBoxSizer* totalsStaticBoxSizer = new wxStaticBoxSizer(totalsStaticBox, wxHORIZONTAL);
     homePanelSizer->Add(totalsStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
-    m_incExpChoice = new wxChoice(totalsStaticBox, wxID_ANY);
+    m_incExpChoice = mmCreatePaletteChoice(totalsStaticBox, wxID_ANY);
     // Show/hide the number text box depending on the choice selection
     m_incExpChoice->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
         nDays_->Show(event.GetInt() == static_cast<int>(m_all_date_ranges.size() - 1));
@@ -121,7 +124,7 @@ void DashboardPref::Create()
     wxStaticBoxSizer* trxSizer = new wxStaticBoxSizer(sBox, wxVERTICAL);
     homePanelSizer->Add(trxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    m_ignore_future_transactions_home = new wxCheckBox(
+    m_ignore_future_transactions_home = mmCreateActionControl<wxCheckBox>(
         sBox, wxID_ANY,
         _t("Ignore Future Transactions"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE
@@ -131,7 +134,7 @@ void DashboardPref::Create()
     );
     trxSizer->Add(m_ignore_future_transactions_home, g_flagsV);
 
-    m_show_reconciled = new wxCheckBox(
+    m_show_reconciled = mmCreateActionControl<wxCheckBox>(
         sBox, wxID_ANY,
         _t("Show reconciled values"),
         wxDefaultPosition, wxDefaultSize, wxCHK_2STATE

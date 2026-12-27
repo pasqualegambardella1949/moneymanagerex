@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 ********************************************************/
 
 #include "GeneralPref.h"
+#include "util/mmComboBoxPalette.h"
+#include "util/mmTextCtrl.h"
+#include "util/mmActionPalette.h"
 #include "util/mmMenuPalette.h"
 
 #include "base/_defs.h"
@@ -89,7 +92,7 @@ void GeneralPref::create()
     );
 
     wxString userName = InfoModel::instance().getString("USERNAME", "");
-    wxTextCtrl* userNameTextCtr = new wxTextCtrl(headerStaticBox,
+    wxTextCtrl* userNameTextCtr = mmCreatePaletteText(headerStaticBox,
         ID_DIALOG_OPTIONS_TEXTCTRL_USERNAME,
         userName
     );
@@ -126,7 +129,7 @@ void GeneralPref::create()
     wxStaticBoxSizer* dateFormatStaticBoxSizer = new wxStaticBoxSizer(dateFormatStaticBox, wxHORIZONTAL);
     generalPanelSizer->Add(dateFormatStaticBoxSizer, wxSizerFlags(g_flagsExpand).Proportion(0));
 
-    w_date_format_choice = new wxChoice(dateFormatStaticBox, ID_DIALOG_OPTIONS_WXCHOICE_DATE);
+    w_date_format_choice = mmCreatePaletteChoice(dateFormatStaticBox, ID_DIALOG_OPTIONS_WXCHOICE_DATE);
     for (const auto& i : g_date_formats_map()) {
         w_date_format_choice->Append(i.second, new wxStringClientData(i.first));
         if (m_date_format == i.first) w_date_format_choice->SetStringSelection(i.second);
@@ -180,7 +183,7 @@ void GeneralPref::create()
         wxBoxSizer* localeBaseSizer = new wxBoxSizer(wxHORIZONTAL);
         w_currency_sizer->Add(localeBaseSizer, wxSizerFlags(g_flagsV).Border(wxLEFT, 0));
 
-        w_locale_cb = new wxComboBox(currencyStaticBox, ID_DIALOG_OPTIONS_LOCALE,
+        w_locale_cb = mmCreatePaletteCombo(currencyStaticBox, ID_DIALOG_OPTIONS_LOCALE,
             "",
             wxDefaultPosition, wxDefaultSize,
             g_locales()
@@ -213,7 +216,7 @@ void GeneralPref::create()
 
     w_currency_sizer->AddSpacer(15);
 
-    w_uh_cb = new wxCheckBox(currencyStaticBox, wxID_ANY,
+    w_uh_cb = mmCreateActionControl<wxCheckBox>(currencyStaticBox, wxID_ANY,
         _t("Use historical currency"),
         wxDefaultPosition, wxDefaultSize,
         wxCHK_2STATE
@@ -262,7 +265,7 @@ void GeneralPref::create()
             wxDateTime::GetEnglishMonthName(m, wxDateTime::Name_Abbr)
         ));
 
-    w_month_choice = new wxChoice(financialYearStaticBox,
+    w_month_choice = mmCreatePaletteChoice(financialYearStaticBox,
         ID_DIALOG_OPTIONS_FINANCIAL_YEAR_START_MONTH,
         wxDefaultPosition, wxSize(100, -1),
         financialMonthsSelection
