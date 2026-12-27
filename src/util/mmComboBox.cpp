@@ -156,6 +156,43 @@ wxChoice* mmCreatePaletteChoice(wxWindow* parent, wxWindowID id)
 }
 
 #if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
+bool mmComboBoxPalette::ResolveListHeaderColours(wxColour& background,
+    wxColour& foreground, wxColour& hover, wxColour& separator) const
+{
+    const wxColour explicitBackground = mmImage::explicitThemeColour(mmImage::COLOR_LISTHEADER);
+    const wxColour explicitForeground = mmImage::explicitThemeColour(mmImage::COLOR_LISTHEADER_FONT);
+    if (explicitBackground.IsOk() && explicitForeground.IsOk()
+        && paletteHasContrast(explicitForeground, explicitBackground)) {
+        HIGHCONTRASTW contrast{};
+        contrast.cbSize = sizeof(contrast);
+        if (!::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
+            || (contrast.dwFlags & HCF_HIGHCONTRASTON))
+            return false;
+        background = explicitBackground;
+        foreground = explicitForeground;
+        hover = mmImage::explicitThemeColour(mmImage::COLOR_LISTHEADER_HOVER);
+        if (!hover.IsOk() || !paletteHasContrast(foreground, hover)) {
+            hover = paletteBlend(background, foreground, 10);
+            if (!paletteHasContrast(foreground, hover))
+                hover = background;
+        }
+        separator = mmImage::explicitThemeColour(mmImage::COLOR_LISTHEADER_BORDER);
+        if (!separator.IsOk())
+            separator = paletteBlend(background, foreground, 20);
+        return true;
+    }
+
+    // Keep the validated legacy fallback for older opted-in themes.
+    // Ordinary themes continue through the platform's stock list header.
+    if (!m_enabled)
+        return false;
+    background = m_button;
+    foreground = m_text;
+    hover = m_selected;
+    separator = FrameColour(true, false, false);
+    return true;
+}
+
 WXDWORD mmComboBoxPalette::PaletteStyle(WXDWORD style) const
 {
     // CBS_HASSTRINGS is essential: the native item strings and client data

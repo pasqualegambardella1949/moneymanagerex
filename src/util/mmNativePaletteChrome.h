@@ -188,13 +188,46 @@ inline void DrawHeaderRemainder(HWND header, HDC dc, COLORREF colour)
     if (!saved)
         return;
     const int count = static_cast<int>(::SendMessageW(header, HDM_GETITEMCOUNT, 0, 0));
+    if (count < 0) {
+        ::RestoreDC(dc, saved);
+        return;
+    }
     for (int i = 0; i < count; ++i) {
         RECT rect{};
-        if (::SendMessageW(header, HDM_GETITEMRECT, i, reinterpret_cast<LPARAM>(&rect)))
-            ::ExcludeClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
+        // If geometry is unavailable, don't risk covering a real column.
+        if (!::SendMessageW(header, HDM_GETITEMRECT, i, reinterpret_cast<LPARAM>(&rect))) {
+            ::RestoreDC(dc, saved);
+            return;
+        }
+        ::ExcludeClipRect(dc, rect.left, rect.top, rect.right, rect.bottom);
     }
     Fill(dc, client, colour);
     ::RestoreDC(dc, saved);
+}
+
+// A header's custom-draw HDC can be clipped to the actual items, or its
+// native theme can subsequently paint the unused band. After the header's
+// own WM_PAINT completes, use its client DC to fill the non-item area only.
+// Never touch the list's client contents or non-client scrollbar.
+inline LRESULT CALLBACK HeaderRemainderProc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR id, DWORD_PTR data)
+{
+    if (msg == WM_NCDESTROY) {
+        ::RemoveWindowSubclass(hwnd, HeaderRemainderProc, id);
+        return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    }
+    if (msg != WM_PAINT)
+        return ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    const LRESULT result = ::DefSubclassProc(hwnd, msg, wParam, lParam);
+    DWORD_PTR current{};
+    if (::IsWindow(hwnd) && ::IsWindowVisible(hwnd)
+        && ::GetWindowSubclass(hwnd, HeaderRemainderProc, id, &current) && current == data) {
+        if (HDC dc = ::GetDC(hwnd)) {
+            DrawHeaderRemainder(hwnd, dc, static_cast<COLORREF>(current));
+            ::ReleaseDC(hwnd, dc);
+        }
+    }
+    return result;
 }
 
 inline LRESULT CALLBACK ListHeaderProc(HWND hwnd, UINT msg, WPARAM wParam,
@@ -231,7 +264,8 @@ inline LRESULT CALLBACK ListHeaderProc(HWND hwnd, UINT msg, WPARAM wParam,
 
 inline void ApplyListHeader(wxWindow& list, const mmComboBoxPalette& palette)
 {
-    if (!palette.UsesComboPalette())
+    wxColour background, foreground, hover, separator;
+    if (!palette.ResolveListHeaderColours(background, foreground, hover, separator))
         return;
     const HWND hwnd = list.GetHWND();
     if (!hwnd)
@@ -241,13 +275,15 @@ inline void ApplyListHeader(wxWindow& list, const mmComboBoxPalette& palette)
     if (!header || ::GetWindowSubclass(hwnd, ListHeaderProc, 1, &existing))
         return;
     auto colours = std::make_unique<HeaderColours>(HeaderColours{
-        RGBColour(palette.PaletteButtonColour()),
-        RGBColour(palette.PaletteTextColour()),
-        RGBColour(palette.PaletteSelectionColour()),
-        RGBColour(palette.FrameColour(true, false, false))
+        RGBColour(background),
+        RGBColour(foreground),
+        RGBColour(hover),
+        RGBColour(separator)
     });
     if (::SetWindowSubclass(hwnd, ListHeaderProc, 1, reinterpret_cast<DWORD_PTR>(colours.get()))) {
         colours.release();
+        ::SetWindowSubclass(header, HeaderRemainderProc, 1,
+            static_cast<DWORD_PTR>(RGBColour(background)));
         ::InvalidateRect(header, nullptr, TRUE);
     }
 }

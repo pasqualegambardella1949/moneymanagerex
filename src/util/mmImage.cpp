@@ -225,6 +225,12 @@ const std::map<int, std::tuple<wxString, wxString, bool>> mmImage::metaDataTrans
     md[COLOR_GRM_SPECIAL]      = std::make_tuple("/colors/grm/special",          "#e70870ff", false);
     md[COLOR_TEXTCONTROL]      = std::make_tuple("/colors/textControl",         wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOX).GetAsString(wxC2S_HTML_SYNTAX), false);
     md[COLOR_TEXTCONTROL_FONT] = std::make_tuple("/colors/textControlFont",     wxSystemSettings::GetColour(wxSYS_COLOUR_LISTBOXTEXT).GetAsString(wxC2S_HTML_SYNTAX), false);
+    // Independent optional header palette. Missing values keep existing
+    // custom-header or native-system rendering, not a mandatory default.
+    md[COLOR_LISTHEADER]       = std::make_tuple("/colors/listHeader",          "", false);
+    md[COLOR_LISTHEADER_FONT]  = std::make_tuple("/colors/listHeaderFont",      "", false);
+    md[COLOR_LISTHEADER_HOVER] = std::make_tuple("/colors/listHeaderHover",     "", false);
+    md[COLOR_LISTHEADER_BORDER] = std::make_tuple("/colors/listHeaderBorder",    "", false);
 
     return md;
 };

@@ -73,6 +73,10 @@ public:
         COLOR_GRM_SPECIAL,
         COLOR_TEXTCONTROL,
         COLOR_TEXTCONTROL_FONT,
+        COLOR_LISTHEADER,
+        COLOR_LISTHEADER_FONT,
+        COLOR_LISTHEADER_HOVER,
+        COLOR_LISTHEADER_BORDER,
         // The end
         MAX_METADATA
     };

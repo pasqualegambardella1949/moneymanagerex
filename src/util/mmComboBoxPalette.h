@@ -24,6 +24,10 @@ public:
     wxColour FrameColour(bool enabled, bool focused, bool hot) const;
 #if defined(__WXMSW__) && wxCHECK_VERSION(3, 3, 0)
     bool UsesPaletteFrame() const { return m_enabled && m_customFrame; }
+    // An explicit, accessible header palette can opt in independently of
+    // combobox/action rendering. Themes without it retain their old path.
+    bool ResolveListHeaderColours(wxColour& background, wxColour& foreground,
+        wxColour& hover, wxColour& separator) const;
     void PaintPaletteFrame(wxWindow& control, bool combo) const;
     void RequestPaletteFrame(wxWindow& control, WXUINT msg) const;
 #endif
