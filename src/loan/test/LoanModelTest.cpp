@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "../LoanModel.h"
+#include "../LoanPreviewSession.h"
 #include <sqlite3.h>
 
 #include <fstream>
@@ -33,13 +34,15 @@ std::string readFile(const char* path)
 class TestDb final : public LoanDatabase
 {
 public:
-    TestDb()
+    explicit TestDb(bool setup = true)
     {
         if (sqlite3_open(":memory:",&db) != SQLITE_OK)
             throw std::runtime_error("Cannot open SQLite fixture");
         script("PRAGMA foreign_keys=ON;");
-        script(readFile("src/table/tables_en.sql"));
-        script(readFile("src/loan/LoanSchema.sql"));
+        if (setup) {
+            script(readFile("src/table/tables_en.sql"));
+            script(readFile("src/loan/LoanSchema.sql"));
+        }
     }
     ~TestDb() override { sqlite3_close(db); }
     TestDb(const TestDb&) = delete;
@@ -427,6 +430,59 @@ void testRollbackFailureIsReported()
     f.db.script("ROLLBACK");
     check(f.snapshot()==snapshot,"Connection recovery rolls back partial update");
 }
+void testPreviewSession()
+{
+    const auto schema=readFile("src/loan/LoanSchema.sql");
+    TestDb db(false);
+    LoanPreviewSession demo(db,schema);
+    check(demo.model().listLoans().empty(),"Preview starts empty");
+    LoanRecord l;
+    l.name="Home"; l.fundingAccountId=1; l.payeeId=1;
+    l.principalCategoryId=3; l.interestCategoryId=4;
+    l.baseDate="2026-01-31"; l.firstDueDate="2026-02-28";
+    l.openingPrincipal=50000; l.annualNominalPercent=4; l.remainingMonths=1;
+    auto invalid=l; invalid.name="Invalid"; invalid.baseDate="invalid";
+    rejects([&]{demo.create(invalid);});
+    check(db.scalar("SELECT COUNT(*) FROM ACCOUNTLIST_V1")==2,"Failed creation rolls back account");
+    const auto id=demo.create(l);
+    const auto loan=demo.model().getLoan(id);
+    check(demo.model().outstandingPrincipal(id)==50000,"Opening liability");
+    check(demo.accountMovement(loan.clearingAccountId)==0,"Opening clearing balance");
+    check(demo.expenses(id)==0 && demo.ledger(id).empty(),"Opening liability is not expense");
+    const auto receipt=demo.post(id,{"",1,"2026-02-28",{50000,5000}});
+    check(receipt.transactionIds.size()==3 && demo.ledger(id).size()==3,"Three actual fixture rows");
+    check(receipt.remainingPrincipal==0 && demo.expenses(id)==55000,"Payment and expenses");
+    check(demo.accountMovement(1)==-55000 && demo.accountMovement(loan.clearingAccountId)==0,
+          "Bank and clearing movements");
+    rejects([&]{demo.post(id,{"",1,"2026-02-28",{0,100}});});
+    demo.cancel(receipt.paymentId);
+    check(demo.model().outstandingPrincipal(id)==50000 && demo.expenses(id)==0 &&
+          demo.accountMovement(1)==0 && demo.ledger(id).size()==3,"Void preserves rows and reverses effects");
+    demo.restore(receipt.paymentId);
+    check(demo.model().outstandingPrincipal(id)==0 && demo.expenses(id)==55000,
+          "Restore reverses void");
+    const auto edit=demo.edit(receipt.paymentId,"2026-03-01",{40000,4000});
+    check(edit.transactionIds==receipt.transactionIds && edit.remainingPrincipal==10000 &&
+          demo.expenses(id)==44000 && demo.accountMovement(1)==-44000,"Edit preserves IDs");
+    check(demo.post(id,{"",std::nullopt,"2026-03-02",{10000,0}}).remainingPrincipal==0,
+          "Extra principal pays off");
+    check(demo.expenses(id)==54000 && demo.accountMovement(loan.clearingAccountId)==0,
+          "Extra payment clearing and expenses");
+    auto second=l; second.name="Car"; second.fundingAccountId=2;
+    const auto other=demo.create(second);
+    check(demo.ledger(other).empty() && demo.expenses(other)==0 && demo.accountMovement(2)==0,
+          "Separate loan and bank");
+    rejects([&]{ LoanPreviewSession forbidden(db,schema); });
+    check(demo.model().listLoans().size()==2,"Preview rejects nonempty database");
+    check(installmentDate("2028-01-31",2)=="2028-02-29" &&
+          installmentDate("2028-01-31",3)=="2028-03-31","Date clamps to month length");
+    check(previewParseMoney("550,01")==55001 && previewParseMoney("0.5")==50 &&
+          previewParseMoney("500")==50000 && previewFormatMoney(-25)=="-0.25",
+          "Exact preview input and output");
+    rejects([&]{previewParseMoney("1.234");});
+    rejects([&]{previewParseMoney("1,000.00");});
+}
+
 }
 
 int main()
@@ -441,7 +497,8 @@ int main()
         testLifecycleProtection();
         testSingleComponentPayments();
         testRollbackFailureIsReported();
-        std::cout<<"PASS: native SQLite C++ loan-model integration tests (9 scenario suites)\n";
+        testPreviewSession();
+        std::cout<<"PASS: native SQLite C++ loan-model integration tests (10 scenario suites)\n";
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<"FAIL: "<<e.what()<<'\n';

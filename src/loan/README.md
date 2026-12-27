@@ -1,6 +1,6 @@
 # Loan amortization prototype (issue #7937)
 
-This is the first development step, not an enabled MMEX feature.
+This is a development prototype, not an enabled production MMEX feature.
 
 ## Assumptions
 - Monthly payments, fixed nominal annual rate (not APR/TAEG).
@@ -194,7 +194,7 @@ development headers and library):
 ```sh
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
     src/loan/LoanCalculator.cpp src/loan/LoanModel.cpp \
-    src/loan/test/LoanModelTest.cpp -lsqlite3 -o loan-model-test
+    src/loan/LoanPreviewSession.cpp src/loan/test/LoanModelTest.cpp -lsqlite3 -o loan-model-test
 ./loan-model-test
 ```
 
@@ -209,3 +209,41 @@ rejected overpayment and role changes, one-component payments, atomic rollback
 of each lifecycle operation, and explicit handling of a failed rollback.
 The wxSQLite3 adapter and TrxModel integration require a full desktop
 build/test; the native fixture does not compile or exercise them.
+
+## Desktop preview (isolated)
+
+Open **Tools → Mortgages and Loans (Preview)** in the experimental branch build.
+This native wxWidgets dialog opens an empty, private in-memory SQLite connection;
+it never calls the active MMEX database or the singleton transaction models. It
+creates a compact fixture with fictional EUR accounts Pinco and Pallino, payees
+and categories. It uses the actual LoanModel, calculator and LoanSchema.sql
+(CMake embeds the schema at build time), with a fixture-only SQL posting writer.
+The ordinary MMEX journal, reports, migration and transaction-edit paths remain
+unchanged. All demo data is discarded when closing the window.
+
+- Create a loan from the outstanding principal, fixed annual nominal rate,
+  remaining monthly installments, dates, funding account, payee and categories.
+  A separate zero-opening-balance clearing account is created automatically.
+- The total actual debt and sum of next forecast payments are shown above the
+  list. The original theoretical plan is deliberately not recalculated when
+  recorded payments differ from the forecast. Monthly dates use the first due
+  date's day, clamped to the length of each subsequent month.
+- Select an installment, enter the actual principal/interest amounts, inspect
+  the generated posting preview, and confirm. The test transactions tab shows
+  persisted rows from the fixture ledger, including voided rows. The Payments
+  tab permits editing, voiding and restoring a whole group; Extra payment is
+  also available. Actual balances and expenses exclude voided transactions.
+- For the discussion's EUR 550 test, create a loan with remaining principal
+  EUR 500, select its single forecast installment and enter the actual
+  principal EUR 500 and interest EUR 50 (the nominal rate is independent of
+  this manually supplied actual split). After confirmation, check the three
+  rows: transfer EUR 500, bank withdrawal EUR 50, clearing withdrawal EUR 500.
+  Actual debt becomes EUR 0, bank movement is EUR -550, clearing movement is
+  EUR 0, actual expenses EUR 550. Void and restore from Payments. Reopening the
+  dialog should start with no loans. Check ordinary MMEX data is unchanged.
+
+This is not a production-ready mortgage manager. Fictitious accounts are not
+selectable from the real account list, the real reports do not see the preview
+transactions, and no debt is inserted into the real balance sheet. Before
+production integration, the migration, real account/category selectors,
+transaction guards, reconciliation and report visibility rules still need work.

@@ -316,6 +316,10 @@ add_executable(${MMEX_EXE} WIN32 MACOSX_BUNDLE
     loan/LoanModel.h
     loan/WxLoanDatabase.cpp
     loan/WxLoanDatabase.h
+    loan/LoanPreviewSession.cpp
+    loan/LoanPreviewSession.h
+    loan/LoanPreviewDialog.cpp
+    loan/LoanPreviewDialog.h
     model/TrxShareModel.cpp
     model/TrxShareModel.h
     model/TrxSplitModel.cpp
@@ -568,6 +572,10 @@ else()
     endif()
 endif()
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/loan/LoanSchema.sql")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/loan/LoanSchema.sql" MMEX_LOAN_SCHEMA)
+configure_file(loan/LoanSchemaText.h.in "${CMAKE_CURRENT_BINARY_DIR}/LoanSchemaText.h" @ONLY)
+target_include_directories(${MMEX_EXE} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(${MMEX_EXE} PUBLIC .)
 target_link_libraries(${MMEX_EXE} PUBLIC
     wxSQLite3

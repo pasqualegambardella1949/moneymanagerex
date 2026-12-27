@@ -406,6 +406,7 @@ private:
     void OnQuit(wxCommandEvent& event);
     void OnBillsDeposits(wxCommandEvent& event);
     void OnAssets(wxCommandEvent& event);
+    void OnLoanPreview(wxCommandEvent& event);
     void OnThemeManager(wxCommandEvent&);
     void OnGotoAccount(wxCommandEvent& event);
     //void OnGotoStocksAccount(wxCommandEvent& WXUNUSED(event));

@@ -83,6 +83,7 @@
 #include "dialog/NavigatorDialog.h"
 #include "dialog/ToolbarDialog.h"
 #include "dialog/ReconcileDialog.h"
+#include "loan/LoanPreviewDialog.h"
 
 #include "report/_all.h"
 #include "report/GeneralGroupReport.h"
@@ -195,6 +196,7 @@ EVT_MENU(MENU_DB_DEBUG,                        mmFrame::OnDebugDB)
 EVT_MENU(MENU_DB_COOKIE_RESET,                 mmFrame::OnCookieReset)
 
 EVT_MENU(MENU_ASSETS,                          mmFrame::OnAssets)
+EVT_MENU(MENU_LOAN_PREVIEW,                    mmFrame::OnLoanPreview)
 EVT_MENU(MENU_CURRENCY,                        mmFrame::OnCurrency)
 EVT_MENU(MENU_RATES,                           mmFrame::OnRates)
 EVT_MENU(MENU_TRANSACTIONREPORT,               mmFrame::OnTransactionReport)
@@ -2135,6 +2137,8 @@ void mmFrame::createMenu()
     wxMenuItem* menuItemAssets = new wxMenuItem(menuTools, MENU_ASSETS
         , _t("&Assets"), _t("Assets"));
     menuTools->Append(menuItemAssets);
+    menuTools->Append(MENU_LOAN_PREVIEW, _t("Mortgages and Loans (Preview)"),
+        _t("Test loan management using fictional data"));
 
     menuTools->AppendSeparator();
 
@@ -3939,6 +3943,11 @@ void mmFrame::OnGotoAccount(wxCommandEvent& event)
         default:
             wxLogDebug("OnGotoAccount: unknown event %d", cmdInt);
     }
+}
+
+void mmFrame::OnLoanPreview(wxCommandEvent& /*event*/)
+{
+    mmex::loan::showLoanPreview(this);
 }
 
 void mmFrame::OnAssets(wxCommandEvent& /*event*/)

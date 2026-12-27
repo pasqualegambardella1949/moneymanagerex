@@ -1,0 +1,6 @@
+/* Generated from LoanSchema.sql; only used by the isolated preview. */
+#pragma once
+namespace mmex::loan
+{
+inline constexpr const char* previewLoanSchema = R"MMEXSQL(@MMEX_LOAN_SCHEMA@)MMEXSQL";
+}
