@@ -139,7 +139,7 @@ struct Fixture
         loan.principalCategoryId=db.scalar("SELECT CATEGID FROM CATEGORY_V1 WHERE CATEGNAME='Loan principal test'");
         loan.interestCategoryId=db.scalar("SELECT CATEGID FROM CATEGORY_V1 WHERE CATEGNAME='Loan interest test'");
         loan.baseDate="2026-01-01";loan.firstDueDate="2026-02-01";loan.openingPrincipal=50000;
-        loan.annualNominalPercent=3;loan.remainingMonths=12;
+        loan.annualNominalPercent=3;loan.installmentCount=12;
         loanId=model.createLoan(loan);
     }
 
@@ -440,7 +440,7 @@ void testPreviewSession()
     l.name="Home"; l.fundingAccountId=1; l.payeeId=1;
     l.principalCategoryId=3; l.interestCategoryId=4;
     l.baseDate="2026-01-31"; l.firstDueDate="2026-02-28";
-    l.openingPrincipal=50000; l.annualNominalPercent=4; l.remainingMonths=1;
+    l.openingPrincipal=50000; l.annualNominalPercent=4; l.installmentCount=1;
     auto invalid=l; invalid.name="Invalid"; invalid.baseDate="invalid";
     rejects([&]{demo.create(invalid);});
     check(db.scalar("SELECT COUNT(*) FROM ACCOUNTLIST_V1")==2,"Failed creation rolls back account");
@@ -483,6 +483,53 @@ void testPreviewSession()
     rejects([&]{previewParseMoney("1,000.00");});
 }
 
+void testPaymentScheduleIntegration()
+{
+    const auto schema=readFile("src/loan/LoanSchema.sql");
+    TestDb db(false);
+    LoanPreviewSession demo(db,schema);
+    LoanRecord l;
+    l.name="Weekly"; l.fundingAccountId=1; l.payeeId=1;
+    l.principalCategoryId=1; l.interestCategoryId=2;
+    l.baseDate="2027-01-01"; l.firstDueDate="2027-01-08";
+    l.openingPrincipal=1000000; l.annualNominalPercent=6; l.installmentCount=12;
+    l.paymentSchedule.kind=ScheduleKind::EveryWeeks;
+    const auto id=demo.create(l);
+    const auto stored=demo.model().getLoan(id);
+    check(stored.installmentCount==12 && stored.paymentSchedule.kind==ScheduleKind::EveryWeeks,
+          "Installment count and recurrence round-trip independently");
+    const auto plan=buildLoanPlan(stored);
+    check(plan.size()==12 && plan[1].dueDate=="2027-01-15" && plan.back().dueDate=="2027-03-26",
+          "Persisted weekly recurrence drives forecast");
+    check(demo.model().outstandingPrincipal(id)==1000000 && demo.ledger(id).empty(),
+          "Forecast does not post payments");
+    const auto& first=plan.front();
+    const auto receipt=demo.post(id,{"",1,first.dueDate,first.amounts.split});
+    check(receipt.transactionIds.size()==3 && demo.accountMovement(stored.clearingAccountId)==0 &&
+          demo.expenses(id)==first.amounts.payment,"Weekly installment uses original clearing workflow");
+    rejects([&]{demo.post(id,{"",1,first.dueDate,first.amounts.split});});
+    rejects([&]{demo.post(id,{"",13,"2027-04-02",{100,0}});});
+    demo.cancel(receipt.paymentId);
+    check(demo.model().outstandingPrincipal(id)==1000000 && demo.expenses(id)==0,"Weekly void");
+    demo.restore(receipt.paymentId);
+    check(demo.model().outstandingPrincipal(id)==first.amounts.remainingPrincipal,"Weekly restore");
+    const auto edited=demo.edit(receipt.paymentId,"2027-01-09",{first.amounts.split.principal,first.amounts.split.interest+1});
+    check(edited.transactionIds==receipt.transactionIds && demo.expenses(id)==first.amounts.payment+1,"Weekly edit keeps IDs");
+    const auto unchanged=buildLoanPlan(demo.model().getLoan(id));
+    check(unchanged[0].dueDate==first.dueDate && unchanged[0].amounts.payment==first.amounts.payment,
+          "Actual payment edits do not rewrite forecast");
+    auto other=l; other.name="Custom"; other.installmentCount=3;
+    other.paymentSchedule.kind=ScheduleKind::CustomDates;
+    other.paymentSchedule.interestBasis=InterestBasis::Actual365;
+    other.paymentSchedule.customDates="2027-01-08\n2027-02-28\n2027-04-15";
+    const auto custom=demo.create(other);
+    check(buildLoanPlan(demo.model().getLoan(custom)).back().dueDate=="2027-04-15","Custom dates persisted");
+    other.name="Invalid schedule"; other.installmentCount=4;
+    rejects([&]{demo.create(other);});
+    check(demo.model().listLoans().size()==2 && db.scalar("SELECT COUNT(*) FROM ACCOUNTLIST_V1")==4,
+          "Invalid schedule cannot create a loan or orphan clearing account");
+}
+
 }
 
 int main()
@@ -498,7 +545,8 @@ int main()
         testSingleComponentPayments();
         testRollbackFailureIsReported();
         testPreviewSession();
-        std::cout<<"PASS: native SQLite C++ loan-model integration tests (10 scenario suites)\n";
+        testPaymentScheduleIntegration();
+        std::cout<<"PASS: native SQLite C++ loan-model integration tests (11 scenario suites)\n";
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<"FAIL: "<<e.what()<<'\n';

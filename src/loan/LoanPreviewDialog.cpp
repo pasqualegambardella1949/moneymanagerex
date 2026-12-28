@@ -143,7 +143,7 @@ private:
     wxNotebook* m_tabs=nullptr;
     wxButton *m_post=nullptr,*m_extra=nullptr,*m_edit=nullptr,*m_cancel=nullptr,*m_restore=nullptr;
     std::vector<LoanRecord> m_records;
-    std::vector<Installment> m_plan;
+    std::vector<ScheduledInstallment> m_plan;
     std::vector<PaymentRecord> m_payments;
     Id m_current=0;
     bool m_refreshing=false;
@@ -249,9 +249,40 @@ private:
         auto* name=form.field(_t("Name"),_t("Test mortgage"));
         auto* principal=form.field(_t("Opening / remaining principal (EUR)"),"500.00");
         auto* rate=form.field(_t("Annual nominal rate (%)"),"4");
-        auto* months=new wxSpinCtrl(&form,wxID_ANY);
-        months->SetRange(1,1200); months->SetValue(1);
-        form.label(_t("Remaining installments"),months);
+        auto* installments=new wxSpinCtrl(&form,wxID_ANY);
+        installments->SetRange(1,1200); installments->SetValue(1);
+        form.label(_t("Installments"),installments);
+        // Selection order follows the explicit ScheduleKind enumeration.
+        auto* scheduleKind=form.choice(_t("Payment schedule"),{
+            _t("Fixed day of month"),_t("Every N days"),_t("Every N weeks"),
+            _t("Weekday of month"),_t("First weekday of month (Mon-Fri)"),
+            _t("Last weekday of month (Mon-Fri)"),_t("Custom dates"),_t("End of month")});
+        auto* interval=new wxSpinCtrl(&form,wxID_ANY);
+        interval->SetRange(1,1200); interval->SetValue(1);
+        form.label(_t("Interval (months / days / weeks)"),interval);
+        auto* monthDay=new wxSpinCtrl(&form,wxID_ANY);
+        monthDay->SetRange(0,31); monthDay->SetValue(0);
+        form.label(_t("Day of month (0 = first due day)"),monthDay);
+        auto* ordinal=form.choice(_t("Occurrence"),{_t("First"),_t("Second"),_t("Third"),_t("Fourth"),_t("Last")});
+        auto* weekday=form.choice(_t("Weekday"),{_t("Monday"),_t("Tuesday"),_t("Wednesday"),_t("Thursday"),_t("Friday"),_t("Saturday"),_t("Sunday")});
+        auto* basis=form.choice(_t("Interest convention"),{_t("Nominal periodic (regular periods)"),_t("Actual/365 fixed (actual days)")});
+        auto* custom=new wxTextCtrl(&form,wxID_ANY,"",wxDefaultPosition,wxSize(300,70),wxTE_MULTILINE);
+        form.label(_t("Custom ISO dates (one per line)"),custom);
+        auto updateFields=[=]() {
+            const int kind=scheduleKind->GetSelection();
+            const bool customKind=kind==static_cast<int>(ScheduleKind::CustomDates);
+            const bool fixed=kind==static_cast<int>(ScheduleKind::FixedMonthDay);
+            const bool ordinalKind=kind==static_cast<int>(ScheduleKind::MonthWeekday);
+            const bool daily=kind==static_cast<int>(ScheduleKind::EveryDays);
+            interval->Enable(!customKind);
+            monthDay->Enable(fixed);
+            ordinal->Enable(ordinalKind); weekday->Enable(ordinalKind);
+            custom->Enable(customKind);
+            if (customKind || daily) basis->SetSelection(static_cast<int>(InterestBasis::Actual365));
+            basis->Enable(!customKind && !daily);
+        };
+        scheduleKind->Bind(wxEVT_CHOICE,[=](wxCommandEvent&){ updateFields(); });
+        updateFields();
         const auto today=wxDateTime::Today();
         auto* base=form.field(_t("Balance date (YYYY-MM-DD)"),today.FormatISODate());
         auto* first=form.field(_t("First due date (YYYY-MM-DD)"),(today+wxDateSpan::Months(1)).FormatISODate());
@@ -271,7 +302,15 @@ private:
                 // ToCDouble parses the normalized decimal point in the C locale.
                 if (!value.ToCDouble(&loan.annualNominalPercent) || !std::isfinite(loan.annualNominalPercent))
                     throw std::invalid_argument("Invalid annual nominal rate");
-                loan.remainingMonths=static_cast<unsigned>(months->GetValue());
+                loan.installmentCount=static_cast<unsigned>(installments->GetValue());
+                auto& rule=loan.paymentSchedule;
+                rule.kind=static_cast<ScheduleKind>(scheduleKind->GetSelection());
+                rule.interval=interval->IsEnabled()?static_cast<unsigned>(interval->GetValue()):1;
+                rule.monthDay=monthDay->IsEnabled()?static_cast<unsigned>(monthDay->GetValue()):0;
+                rule.ordinal=ordinal->IsEnabled()?static_cast<unsigned>(ordinal->GetSelection()+1):1;
+                rule.weekday=weekday->IsEnabled()?static_cast<unsigned>(weekday->GetSelection()+1):1;
+                rule.interestBasis=static_cast<InterestBasis>(basis->GetSelection());
+                if (custom->IsEnabled()) rule.customDates=utf8(custom->GetValue());
                 loan.baseDate=utf8(base->GetValue());
                 loan.firstDueDate=utf8(first->GetValue());
                 loan.fundingAccountId=funding->GetSelection()+1;
@@ -279,8 +318,15 @@ private:
                 loan.principalCategoryId=principalCat->GetSelection()==0?1:3;
                 loan.interestCategoryId=interestCat->GetSelection()==0?2:4;
                 // Validate full plan date range before committing the new loan.
-                const auto schedule=frenchSchedule(loan.openingPrincipal,loan.annualNominalPercent,loan.remainingMonths);
-                installmentDate(loan.firstDueDate,schedule.back().number);
+                const auto schedule=buildLoanPlan(loan);
+                wxString preview=_t("First planned installments")+":\n";
+                for (std::size_t n=0;n<std::min<std::size_t>(3,schedule.size());++n)
+                    preview+=txt(schedule[n].dueDate)+"  "+euro(schedule[n].amounts.payment)+"\n";
+                preview+="\n"+_t("Installments")+": "+txt(std::to_string(schedule.size()))+"\n"+
+                    _t("Final due date")+": "+txt(schedule.back().dueDate)+"\n"+
+                    _t("Interest convention")+": "+basis->GetStringSelection();
+                if (wxMessageBox(preview,_t("Confirm payment schedule"),wxYES_NO|wxNO_DEFAULT|wxICON_QUESTION,&form)!=wxYES)
+                    continue;
                 m_current=m_session->create(loan);
                 refresh();
                 return;
@@ -312,11 +358,12 @@ private:
             for (const auto& l : m_records)
             {
                 const auto outstanding=m_session->model().outstandingPrincipal(l.id);
-                const auto plan=frenchSchedule(l.openingPrincipal,l.annualNominalPercent,l.remainingMonths);
+                const auto plan=buildLoanPlan(l);
                 const auto payments=m_session->model().listPayments(l.id);
                 Money due=0;
-                for (const auto& installment : plan)
+                for (const auto& scheduled : plan)
                 {
+                    const auto& installment=scheduled.amounts;
                     if (outstanding==0) break;
                     const auto recorded=std::find_if(payments.begin(),payments.end(),[&](const PaymentRecord& p) {
                         return p.request.installmentNo && *p.request.installmentNo==static_cast<Id>(installment.number) && !p.voided;
@@ -347,7 +394,7 @@ private:
             updateButtons(); return;
         }
         const auto loan=m_session->model().getLoan(m_current);
-        m_plan=frenchSchedule(loan.openingPrincipal,loan.annualNominalPercent,loan.remainingMonths);
+        m_plan=buildLoanPlan(loan);
         m_payments=m_session->model().listPayments(m_current);
         const auto outstanding=m_session->model().outstandingPrincipal(m_current);
         m_detail->SetLabel(_t("Actual debt")+": "+euro(outstanding)+"     "+
@@ -355,10 +402,11 @@ private:
             _t("Clearing balance")+": "+euro(m_session->accountMovement(loan.clearingAccountId))+"\n"+
             bank(loan.fundingAccountId)+" - "+_t("Total account movement (all test loans)")+": "+
             euro(m_session->accountMovement(loan.fundingAccountId))+"     "+_t("Payee")+": "+payee(loan.payeeId));
-        for (const auto& i : m_plan)
+        for (const auto& scheduled : m_plan)
         {
+            const auto& i=scheduled.amounts;
             const auto* p=findPayment(i.number);
-            appendRow(m_schedule,{txt(std::to_string(i.number)),txt(installmentDate(loan.firstDueDate,i.number)),
+            appendRow(m_schedule,{txt(std::to_string(i.number)),txt(scheduled.dueDate),
                 euro(i.payment),euro(i.split.principal),euro(i.split.interest),euro(i.remainingPrincipal),
                 p?state(p->voided):_t("Planned")});
         }
@@ -383,7 +431,7 @@ private:
     {
         const long s=selection(m_schedule), h=selection(m_history);
         const bool selected=s>=0 && static_cast<std::size_t>(s)<m_plan.size();
-        m_post->Enable(m_current && selected && !findPayment(m_plan[static_cast<std::size_t>(s)].number));
+        m_post->Enable(m_current && selected && !findPayment(m_plan[static_cast<std::size_t>(s)].amounts.number));
         m_extra->Enable(m_current!=0);
         const bool hasHistory=h>=0 && static_cast<std::size_t>(h)<m_payments.size();
         const bool voided=hasHistory && m_payments[static_cast<std::size_t>(h)].voided;
@@ -440,10 +488,11 @@ private:
         {
             const long row=selection(m_schedule);
             if (row<0) return;
-            const auto& i=m_plan.at(static_cast<std::size_t>(row));
+            const auto& scheduled=m_plan.at(static_cast<std::size_t>(row));
+            const auto& i=scheduled.amounts;
             if (findPayment(i.number)) return;
             req.installmentNo=static_cast<Id>(i.number);
-            req.date=installmentDate(loan.firstDueDate,i.number);
+            req.date=scheduled.dueDate;
             req.split=i.split;
         }
         if (!paymentDialog(loan,req,m_session->model().outstandingPrincipal(m_current),false)) return;

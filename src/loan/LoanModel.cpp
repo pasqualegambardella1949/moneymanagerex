@@ -17,7 +17,8 @@ namespace
 constexpr auto loanColumns =
     "LOANID,NAME,CLEARINGACCOUNTID,FUNDINGACCOUNTID,CURRENCYID,MINORSCALE,"
     "PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,BASEDATE,OPENINGPRINCIPALMINOR,"
-    "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE";
+    "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE,"
+    "SCHEDULEKIND,SCHEDULEINTERVAL,SCHEDULEMONTHDAY,SCHEDULEORDINAL,SCHEDULEWEEKDAY,INTERESTBASIS,CUSTOMDATES";
 constexpr auto paymentColumns =
     "PAYMENTID,LOANID,PAYMENTKEY,KIND,INSTALLMENTNO,PAYMENTDATE,"
     "FUNDINGACCOUNTID,PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,PRINCIPALMINOR,INTERESTMINOR,STATE";
@@ -95,7 +96,11 @@ LoanRecord readLoan(const SqlRow& row)
     return {number(row.at(0)), str(row.at(1)), number(row.at(2)), number(row.at(3)),
         number(row.at(4)), number(row.at(5)), number(row.at(6)), number(row.at(7)),
         number(row.at(8)), str(row.at(9)), number(row.at(10)), real(row.at(11)),
-        static_cast<unsigned>(number(row.at(12))), str(row.at(13))};
+        static_cast<unsigned>(number(row.at(12))), str(row.at(13)),
+        {static_cast<ScheduleKind>(number(row.at(14))), static_cast<unsigned>(number(row.at(15))),
+         static_cast<unsigned>(number(row.at(16))), static_cast<unsigned>(number(row.at(17))),
+         static_cast<unsigned>(number(row.at(18))), static_cast<InterestBasis>(number(row.at(19))),
+         str(row.at(20))}};
 }
 
 PaymentRecord readPayment(const SqlRow& row)
@@ -173,7 +178,7 @@ Id LoanModel::createLoan(const LoanRecord& loan)
         loan.firstDueDate < loan.baseDate)
         throw std::invalid_argument("Invalid loan definition");
     // Validate supported amortization parameters using the tested calculation engine.
-    frenchSchedule(loan.openingPrincipal, loan.annualNominalPercent, loan.remainingMonths);
+    buildLoanPlan(loan);
     return atomicWrite(m_db,[&] {
         validateAccounts(loan);
         if (!m_db.query("SELECT TRANSID FROM CHECKINGACCOUNT_V1 WHERE ACCOUNTID=? "
@@ -182,10 +187,16 @@ Id LoanModel::createLoan(const LoanRecord& loan)
             throw std::invalid_argument("New clearing account must have no existing transactions");
         m_db.execute("INSERT INTO LOAN_V1(NAME,CLEARINGACCOUNTID,FUNDINGACCOUNTID,CURRENCYID,MINORSCALE,"
               "PAYEEID,PRINCIPALCATEGID,INTERESTCATEGID,BASEDATE,OPENINGPRINCIPALMINOR,"
-              "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              "ANNUALNOMINALPERCENT,REMAININGMONTHS,FIRSTDUEDATE,"
+              "SCHEDULEKIND,SCHEDULEINTERVAL,SCHEDULEMONTHDAY,SCHEDULEORDINAL,SCHEDULEWEEKDAY,INTERESTBASIS,CUSTOMDATES)"
+              " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
               {loan.name,loan.clearingAccountId,loan.fundingAccountId,loan.currencyId,loan.minorScale,
                loan.payeeId,loan.principalCategoryId,loan.interestCategoryId,loan.baseDate,
-               loan.openingPrincipal,loan.annualNominalPercent,static_cast<Id>(loan.remainingMonths),loan.firstDueDate});
+               loan.openingPrincipal,loan.annualNominalPercent,static_cast<Id>(loan.installmentCount),loan.firstDueDate,
+               static_cast<Id>(loan.paymentSchedule.kind),static_cast<Id>(loan.paymentSchedule.interval),
+               static_cast<Id>(loan.paymentSchedule.monthDay),static_cast<Id>(loan.paymentSchedule.ordinal),
+               static_cast<Id>(loan.paymentSchedule.weekday),static_cast<Id>(loan.paymentSchedule.interestBasis),
+               loan.paymentSchedule.customDates});
         return lastId(m_db);
     });
 }
@@ -312,6 +323,8 @@ PaymentReceipt LoanModel::postPayment(Id loanId, const PaymentRequest& request, 
     return atomicWrite(m_db,[&] {
         const auto loan = getLoan(loanId);
         validateAccounts(loan);
+        if (request.installmentNo && *request.installmentNo > static_cast<Id>(loan.installmentCount))
+            throw std::invalid_argument("Installment number exceeds configured plan");
         if (request.date < loan.baseDate)
             throw std::invalid_argument("Payment precedes loan opening date");
         validateTechnicalAccount(loan);

@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "LoanCalculator.h"
+#include "LoanSchedule.h"
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -50,9 +50,16 @@ struct LoanRecord
     std::string baseDate;
     Money openingPrincipal = 0;
     double annualNominalPercent = 0;
-    unsigned remainingMonths = 0;
+    unsigned installmentCount = 0;
     std::string firstDueDate;
+    PaymentSchedule paymentSchedule{};
 };
+
+inline std::vector<ScheduledInstallment> buildLoanPlan(const LoanRecord& loan)
+{
+    return buildLoanPlan(loan.openingPrincipal,loan.annualNominalPercent,
+        loan.installmentCount,loan.baseDate,loan.firstDueDate,loan.paymentSchedule);
+}
 
 struct PaymentRequest
 {

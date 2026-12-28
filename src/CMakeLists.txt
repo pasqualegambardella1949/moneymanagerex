@@ -312,6 +312,8 @@ add_executable(${MMEX_EXE} WIN32 MACOSX_BUNDLE
 
     loan/LoanCalculator.cpp
     loan/LoanCalculator.h
+    loan/LoanSchedule.cpp
+    loan/LoanSchedule.h
     loan/LoanModel.cpp
     loan/LoanModel.h
     loan/WxLoanDatabase.cpp

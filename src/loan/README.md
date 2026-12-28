@@ -3,11 +3,11 @@
 This is a development prototype, not an enabled production MMEX feature.
 
 ## Assumptions
-- Monthly payments, fixed nominal annual rate (not APR/TAEG).
+- Fixed nominal annual rate (not APR/TAEG); payment schedule is independent of installment count.
 - Integer minor units; end-of-period interest rounded to the nearest minor unit;
   final installment adjusted for rounding. A lender's actual schedule may differ.
 - Loans already in progress start from the verified outstanding principal and
-  remaining duration. New loans start from their original principal.
+  remaining installment count. New loans start from their original principal.
 - All accounts in this prototype use the same currency.
 
 ## Proposed clearing-account posting plan
@@ -193,7 +193,7 @@ development headers and library):
 
 ```sh
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
-    src/loan/LoanCalculator.cpp src/loan/LoanModel.cpp \
+    src/loan/LoanCalculator.cpp src/loan/LoanSchedule.cpp src/loan/LoanModel.cpp \
     src/loan/LoanPreviewSession.cpp src/loan/test/LoanModelTest.cpp -lsqlite3 -o loan-model-test
 ./loan-model-test
 ```
@@ -222,12 +222,13 @@ The ordinary MMEX journal, reports, migration and transaction-edit paths remain
 unchanged. All demo data is discarded when closing the window.
 
 - Create a loan from the outstanding principal, fixed annual nominal rate,
-  remaining monthly installments, dates, funding account, payee and categories.
+  installment count, payment schedule, dates, funding account, payee and categories.
   A separate zero-opening-balance clearing account is created automatically.
 - The total actual debt and sum of next forecast payments are shown above the
   list. The original theoretical plan is deliberately not recalculated when
-  recorded payments differ from the forecast. Monthly dates use the first due
-  date's day, clamped to the length of each subsequent month.
+  recorded payments differ from the forecast. The selected recurrence drives
+  forecast dates and pre-fills the actual payment dialog; monthly fixed-day
+  dates clamp to the length of each subsequent month.
 - Select an installment, enter the actual principal/interest amounts, inspect
   the generated posting preview, and confirm. The test transactions tab shows
   persisted rows from the fixture ledger, including voided rows. The Payments
@@ -247,3 +248,39 @@ selectable from the real account list, the real reports do not see the preview
 transactions, and no debt is inserted into the real balance sheet. Before
 production integration, the migration, real account/category selectors,
 transaction guards, reconciliation and report visibility rules still need work.
+
+
+### Payment schedule (experimental preview)
+
+Installments is the number of payments in the configured forecast (not months).
+Payment schedule is independent. Fixed month days clamp to month length without
+losing the anchor; explicit day 1–31 and end-of-month are supported. Intervals
+may be in days, weeks or months. Ordinal weekdays and first/last weekdays
+(Monday–Friday, excluding weekends only) and explicit custom dates are supported.
+The first due date must match the chosen recurrence; custom dates must have exactly
+Installments entries and be strictly increasing. Holidays are not automatically
+adjusted. No existing payment date or split is changed by the forecast.
+
+Nominal periodic interest reproduces the original monthly calculation at a
+one-month interval, and uses TAN × N/12 for N months or TAN × N/52 for N weeks.
+It treats the first period as regular, as in build 24. Actual/365 Fixed uses
+TAN × actual days/365, including the first interval from the balance date;
+it is required for daily intervals and custom dates. The level payment is
+obtained by discounting each due payment by its interval rate. Rounding is
+in minor units; the last payment clears the debt. Plans that cannot retain
+the requested count with positive rounded installments are rejected instead
+of silently shortening the plan. These are forecast conventions, not a claim
+about any lender's contractual terms.
+
+Only the disposable experimental LOAN_V1 schema has new schedule fields. The
+legacy REMAININGMONTHS column stores the count for fixture compatibility.
+No database migration, report change or production transaction change is made.
+
+Run the new pure C++17 suite from the repository root:
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror \
+    src/loan/LoanCalculator.cpp src/loan/LoanSchedule.cpp src/loan/test/LoanScheduleTest.cpp \
+    -o loan-schedule-test
+./loan-schedule-test
+```

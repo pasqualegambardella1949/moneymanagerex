@@ -157,21 +157,7 @@ Money LoanPreviewSession::expenses(Id loanId)
 
 std::string installmentDate(const std::string& firstDue, unsigned number)
 {
-    if (firstDue.size()!=10 || number==0 || number>1200)
-        throw std::invalid_argument("Invalid installment date");
-    const int monthIndex = std::stoi(firstDue.substr(0,4))*12 +
-        std::stoi(firstDue.substr(5,2))-1+static_cast<int>(number)-1;
-    const int year = monthIndex/12, month = monthIndex%12+1;
-    constexpr int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
-    if (year<1 || year>9999 || month<1 || month>12)
-        throw std::invalid_argument("Installment date out of range");
-    const int last = lengths[month-1]+(month==2 && year%4==0 && (year%100!=0 || year%400==0));
-    const int day = std::min(last,std::stoi(firstDue.substr(8,2)));
-    std::ostringstream s;
-    s.imbue(std::locale::classic());
-    s << std::setfill('0') << std::setw(4) << year << '-' << std::setw(2) << month
-      << '-' << std::setw(2) << day;
-    return s.str();
+    return paymentDates(firstDue,number,{}).back();
 }
 
 Money previewParseMoney(std::string value)
