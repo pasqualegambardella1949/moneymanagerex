@@ -231,4 +231,167 @@ std::vector<ScheduledInstallment> buildLoanPlan(Money principal, double tan,
     }
     return plan;
 }
+
+namespace
+{
+std::vector<long double> projectionRates(const std::vector<ScheduledInstallment>& slots,
+    double tan, const PaymentSchedule& rule, const std::string& from)
+{
+    if (!std::isfinite(tan) || tan<0 || rule.interval<1 || rule.interval>1200)
+        throw std::invalid_argument("Invalid forecast rate or interval");
+    const auto annual=static_cast<long double>(tan)/100.0L;
+    int previous=serial(parse(from));
+    std::vector<long double> rates;
+    for (const auto& slot : slots)
+    {
+        // If later payments have already been posted, retain overdue dates but
+        // do not accrue the same elapsed days a second time.
+        const int current=std::max(previous,serial(parse(slot.dueDate)));
+        const auto rate=rule.interestBasis==InterestBasis::Actual365
+            ? annual*(current-previous)/365.0L
+            : annual*rule.interval/(rule.kind==ScheduleKind::EveryWeeks?52.0L:12.0L);
+        if (!std::isfinite(rate) || rate<0) throw std::invalid_argument("Invalid forecast interest");
+        rates.push_back(rate);
+        previous=current;
+    }
+    return rates;
+}
+std::vector<ScheduledInstallment> project(Money balance,
+    const std::vector<ScheduledInstallment>& slots, double tan,
+    const PaymentSchedule& rule, const std::string& from,
+    long double accrued, ForecastPolicy policy)
+{
+    if (balance<0 || !std::isfinite(accrued) || accrued<0)
+        throw std::invalid_argument("Invalid remaining forecast debt or interest");
+    if (balance==0 || slots.empty()) return {};
+    const auto rates=projectionRates(slots,tan,rule,from);
+    Money regular=slots.front().amounts.payment;
+    if (policy==ForecastPolicy::KeepEndDate)
+    {
+        long double pv=0;
+        for (auto it=rates.rbegin();it!=rates.rend();++it) pv=(1+pv)/(1+*it);
+        if (!std::isfinite(pv) || pv<=0) throw std::overflow_error("Invalid remaining payment factor");
+        // Accrued simple interest is due with the first future installment.
+        // Do not capitalize it or charge interest on unpaid interest.
+        regular=std::max<Money>(1,roundMoney((balance+accrued/(1+rates.front()))/pv));
+    }
+    else if (policy!=ForecastPolicy::KeepPayment)
+        throw std::invalid_argument("Invalid forecast policy");
+    std::vector<ScheduledInstallment> rows;
+    for (std::size_t i=0;i<slots.size() && balance>0;++i)
+    {
+        const Money interest=roundMoney(static_cast<long double>(balance)*rates[i]+(i==0?accrued:0));
+        // Never allow negative amortization. If the target cannot cover
+        // interest, raise this projected payment to interest-only. The final
+        // available occurrence settles all remaining capital and rounding.
+        const Money capital=i+1==slots.size()?balance:
+            std::min(balance,std::max<Money>(0,regular-interest));
+        if (capital==0 && interest==0) throw std::logic_error("Zero projected payment");
+        balance-=capital;
+        rows.push_back({{slots[i].amounts.number,{capital,interest},add(capital,interest),balance},slots[i].dueDate});
+    }
+    return rows;
+}
+Money tailPrincipal(const RevisedForecast& plan)
+{
+    return plan.rows.empty()?plan.actualPrincipal:plan.rows.back().amounts.remainingPrincipal;
+}
+}
+
+RevisedForecast reviseLoanPlan(Money opening, double tan, unsigned count,
+    const std::string& baseDate, const std::string& firstDue, const PaymentSchedule& rule,
+    const std::vector<ForecastPayment>& payments, ForecastPolicy policy)
+{
+    const auto original=buildLoanPlan(opening,tan,count,baseDate,firstDue,rule);
+    auto ordered=payments;
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.date<b.date;});
+    std::vector<bool> reserved(count+1,false),posted(count+1,false);
+    RevisedForecast result;
+    result.actualPrincipal=opening;
+    result.effectiveBaseDate=baseDate;
+    long double accrued=0;
+    int previous=serial(parse(baseDate));
+    bool unchanged=true;
+    unsigned prefix=0;
+    for (const auto& payment:ordered)
+    {
+        const auto date=serial(parse(payment.date));
+        if (payment.date<baseDate || payment.installment>count ||
+            (payment.installment && reserved[payment.installment]))
+            throw std::invalid_argument("Invalid or duplicated recorded installment");
+        if (payment.installment) reserved[payment.installment]=true;
+        if (payment.voided) continue;
+        // Use the existing payment validation, including the integer limits.
+        const auto next=remainingAfterPayments(result.actualPrincipal,{payment.split});
+        if (rule.interestBasis==InterestBasis::Actual365)
+        {
+            accrued+=static_cast<long double>(result.actualPrincipal)*tan/100.0L*(date-previous)/365.0L;
+            if (payment.split.interest>0)
+                accrued=static_cast<long double>(std::max<Money>(0,roundMoney(accrued)-payment.split.interest));
+        }
+        if (payment.installment)
+        {
+            posted[payment.installment]=true;
+            const auto& expected=original[payment.installment-1];
+            if (payment.installment!=prefix+1 || payment.split.principal!=expected.amounts.split.principal ||
+                payment.split.interest!=expected.amounts.split.interest ||
+                (rule.interestBasis==InterestBasis::Actual365 && payment.date!=expected.dueDate)) unchanged=false;
+            ++prefix;
+        }
+        else unchanged=false;
+        result.actualPrincipal=next;
+        result.effectiveBaseDate=payment.date;
+        previous=date;
+    }
+    for (const auto& slot:original)
+        if (!posted[slot.amounts.number]) result.availableSlots.push_back(slot);
+    result.overdueDates=!result.availableSlots.empty() &&
+        result.availableSlots.front().dueDate<result.effectiveBaseDate;
+    if (result.actualPrincipal>0)
+    {
+        if (unchanged) result.rows=result.availableSlots;
+        else result.rows=project(result.actualPrincipal,result.availableSlots,tan,rule,
+            result.effectiveBaseDate,accrued,policy);
+    }
+    result.unallocatedPrincipal=tailPrincipal(result);
+    return result;
+}
+
+RevisedForecast editForecast(const RevisedForecast& plan, unsigned installment,
+    PaymentSplit split, bool reflow, double tan, const PaymentSchedule& rule,
+    ForecastPolicy policy)
+{
+    RevisedForecast result=plan;
+    const auto it=std::find_if(result.rows.begin(),result.rows.end(),[&](const auto& row){
+        return row.amounts.number==installment;
+    });
+    if (it==result.rows.end()) throw std::invalid_argument("Select an unpaid forecast installment");
+    const auto index=static_cast<std::size_t>(it-result.rows.begin());
+    const auto available=index?result.rows[index-1].amounts.remainingPrincipal:plan.actualPrincipal;
+    Money balance=remainingAfterPayments(available,{split});
+    it->amounts={installment,split,add(split.principal,split.interest),balance};
+    const auto due=it->dueDate;
+    if (reflow)
+    {
+        std::vector<ScheduledInstallment> later;
+        for (const auto& slot:result.availableSlots)
+            if (slot.amounts.number>installment) later.push_back(slot);
+        auto rest=project(balance,later,tan,rule,std::max(due,result.effectiveBaseDate),0,policy);
+        result.rows.resize(index+1);
+        result.rows.insert(result.rows.end(),rest.begin(),rest.end());
+    }
+    else
+    {
+        for (std::size_t n=index+1;n<result.rows.size();++n)
+        {
+            auto& row=result.rows[n].amounts;
+            if (balance==0 || row.split.principal>balance)
+                throw std::invalid_argument("Remaining installments exceed the debt; recalculate subsequent installments");
+            balance-=row.split.principal;
+            row.remainingPrincipal=balance;
+        }
+    }
+    result.unallocatedPrincipal=tailPrincipal(result);
+    return result;
+}
 }

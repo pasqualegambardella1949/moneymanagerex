@@ -81,6 +81,25 @@ struct PaymentRecord
     bool voided = false;
 };
 
+// Read-only adapter for forecasting from persisted payment history. The caller
+// may compare the result with outstandingPrincipal(), which validates the ledger.
+inline RevisedForecast buildRevisedForecast(const LoanRecord& loan,
+    const std::vector<PaymentRecord>& history, ForecastPolicy policy = ForecastPolicy::KeepEndDate)
+{
+    std::vector<ForecastPayment> events;
+    events.reserve(history.size());
+    for (const auto& payment:history)
+    {
+        if (payment.loanId!=loan.id || (payment.request.installmentNo &&
+            (*payment.request.installmentNo<=0 || *payment.request.installmentNo>static_cast<Id>(loan.installmentCount))))
+            throw std::invalid_argument("Payment does not belong to this forecast");
+        events.push_back({payment.request.installmentNo?static_cast<unsigned>(*payment.request.installmentNo):0u,
+            payment.request.date,payment.request.split,payment.voided});
+    }
+    return reviseLoanPlan(loan.openingPrincipal,loan.annualNominalPercent,loan.installmentCount,
+        loan.baseDate,loan.firstDueDate,loan.paymentSchedule,events,policy);
+}
+
 struct PaymentReceipt
 {
     Id paymentId;

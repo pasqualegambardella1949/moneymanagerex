@@ -530,6 +530,87 @@ void testPaymentScheduleIntegration()
           "Invalid schedule cannot create a loan or orphan clearing account");
 }
 
+void testRevisedForecastIntegration()
+{
+    const auto schema=readFile("src/loan/LoanSchema.sql");
+    TestDb db(false);
+    LoanPreviewSession demo(db,schema);
+    LoanRecord l;
+    l.name="Revised monthly"; l.fundingAccountId=1; l.payeeId=1;
+    l.principalCategoryId=1; l.interestCategoryId=2;
+    l.baseDate="2026-12-28"; l.firstDueDate="2027-01-28";
+    l.openingPrincipal=1000000; l.annualNominalPercent=6; l.installmentCount=12;
+    const auto id=demo.create(l);
+    const auto stored=demo.model().getLoan(id);
+    const auto original=buildLoanPlan(stored);
+    auto forecast=[&](ForecastPolicy policy=ForecastPolicy::KeepEndDate){
+        return buildRevisedForecast(demo.model().getLoan(id),demo.model().listPayments(id),policy);
+    };
+    const auto first=demo.post(id,{"",1,original[0].dueDate,original[0].amounts.split});
+    check(first.remainingPrincipal==918934 && first.transactionIds.size()==3,"First monthly posting");
+    const auto extra=demo.post(id,{"",std::nullopt,"2027-02-15",{100000,0}});
+    check(extra.remainingPrincipal==818934 && extra.transactionIds.size()==2,"Partial extra principal posting");
+    check(demo.expenses(id)==186066 && demo.accountMovement(1)==-186066 &&
+          demo.accountMovement(stored.clearingAccountId)==0,"Extra payment clearing and exact expenses");
+    const auto ledger=demo.ledger(id);
+    const auto links=db.query("SELECT * FROM LOANPAYMENTTRX_V1 ORDER BY PAYMENTTRXID");
+    const auto history=db.query("SELECT * FROM LOANPAYMENT_V1 ORDER BY PAYMENTID");
+    const auto contract=db.query("SELECT * FROM LOAN_V1");
+    const auto reduced=forecast(); const auto shorter=forecast(ForecastPolicy::KeepPayment);
+    check(reduced.actualPrincipal==demo.model().outstandingPrincipal(id) && reduced.rows.size()==11 &&
+        reduced.rows.back().amounts.remainingPrincipal==0,"Revised forecast matches actual debt");
+    check(shorter.rows.size()<reduced.rows.size(),"Shortened forecast");
+    const auto manual=editForecast(reduced,2,{70000,2000},true,stored.annualNominalPercent,
+        stored.paymentSchedule,ForecastPolicy::KeepEndDate);
+    check(manual.rows.front().amounts.payment==72000 && manual.actualPrincipal==818934,"Manual revision is forecast only");
+    check(demo.ledger(id)==ledger && db.query("SELECT * FROM LOANPAYMENTTRX_V1 ORDER BY PAYMENTTRXID")==links &&
+          db.query("SELECT * FROM LOANPAYMENT_V1 ORDER BY PAYMENTID")==history && db.query("SELECT * FROM LOAN_V1")==contract,
+          "Recalculation, edit and reset do not change actual rows or contract");
+    const auto payoff=demo.post(id,{"",std::nullopt,"2027-02-20",{818934,1000}});
+    check(payoff.remainingPrincipal==0 && payoff.transactionIds.size()==3 && forecast().rows.empty(),"Payoff cancels every future occurrence");
+    check(demo.expenses(id)==1006000 && demo.accountMovement(1)==-1006000 &&
+          demo.accountMovement(stored.clearingAccountId)==0,"Payoff exact account flows");
+    const auto voided=demo.cancel(payoff.paymentId);
+    check(voided.transactionIds==payoff.transactionIds && forecast().actualPrincipal==818934 &&
+        forecast().rows.size()==11,"Void payoff reopens remaining forecast, keeping transaction IDs");
+    const auto restored=demo.restore(payoff.paymentId);
+    check(restored.transactionIds==payoff.transactionIds && forecast().rows.empty() &&
+        demo.model().paymentTransactions(first.paymentId)==first.transactionIds,"Restore payoff retains all original IDs");
+    check(db.query("SELECT * FROM LOAN_V1")==contract && buildLoanPlan(demo.model().getLoan(id))[0].amounts.payment==86066,
+        "Original contract stays unchanged through lifecycle");
+}
+
+void testSemiannualExtraRegression()
+{
+    TestDb db(false);
+    LoanPreviewSession demo(db,readFile("src/loan/LoanSchema.sql"));
+    LoanRecord l;
+    l.name="Semiannual regression"; l.fundingAccountId=1; l.payeeId=1;
+    l.principalCategoryId=1; l.interestCategoryId=2;
+    l.baseDate="2026-12-28"; l.firstDueDate="2027-01-28";
+    l.openingPrincipal=1000000; l.annualNominalPercent=6; l.installmentCount=2;
+    l.paymentSchedule.interval=6;
+    const auto id=demo.create(l);
+    const auto stored=demo.model().getLoan(id);
+    const auto original=buildLoanPlan(stored);
+    const auto first=demo.post(id,{"",1,original[0].dueDate,original[0].amounts.split});
+    check(first.remainingPrincipal==507389,"Build 25 semiannual first installment");
+    const auto edited=demo.edit(first.paymentId,"2027-01-28",{500000,31000});
+    check(edited.transactionIds==first.transactionIds && edited.remainingPrincipal==500000,"Build 25 semiannual edited installment");
+    demo.cancel(first.paymentId); demo.restore(first.paymentId);
+    check(demo.expenses(id)==531000 && demo.ledger(id).size()==3,"Restore original group before extra");
+    const auto extra=demo.post(id,{"",std::nullopt,"2027-03-15",{100000,0}});
+    check(extra.remainingPrincipal==400000 && extra.transactionIds.size()==2 && demo.ledger(id).size()==5,
+        "Original reported extra-payment scenario succeeds on native SQLite");
+    check(demo.accountMovement(1)==-631000 && demo.expenses(id)==631000 && demo.accountMovement(stored.clearingAccountId)==0,
+        "No regression in extra-payment cash flows");
+    const auto revised=buildRevisedForecast(stored,demo.model().listPayments(id));
+    check(revised.rows.size()==1 && revised.rows[0].amounts.number==2 && revised.rows[0].amounts.payment==412000,
+        "Semestral remaining payment recalculated to actual debt plus nominal interest");
+    check(demo.model().paymentTransactions(first.paymentId)==first.transactionIds,"Extra does not change original IDs");
+}
+
+
 }
 
 int main()
@@ -546,7 +627,9 @@ int main()
         testRollbackFailureIsReported();
         testPreviewSession();
         testPaymentScheduleIntegration();
-        std::cout<<"PASS: native SQLite C++ loan-model integration tests (11 scenario suites)\n";
+        testRevisedForecastIntegration();
+        testSemiannualExtraRegression();
+        std::cout<<"PASS: native SQLite C++ loan-model integration tests (13 scenario suites)\n";
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<"FAIL: "<<e.what()<<'\n';

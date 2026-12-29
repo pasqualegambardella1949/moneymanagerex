@@ -90,6 +90,22 @@ void testClearing()
 
     const auto free = planClearingPayment(1, 2, 50000, {50000, 0});
     check(free.postings.size() == 2, "Do not create a zero-interest withdrawal");
+    // Reproduce the two manual build-25 extra-payment scenarios in minor units.
+    for (const Money outstanding : {Money(500000), Money(918934)})
+    {
+        const auto extra = planClearingPayment(1, 2, outstanding, {100000, 0});
+        check(extra.remainingPrincipal == outstanding - 100000,
+            "Partial extra repayment reduces actual debt by principal only");
+        check(extra.postings.size() == 2, "Extra principal needs exactly two postings");
+        check(extra.postings[0].type == Posting::Type::Transfer &&
+            extra.postings[0].purpose == Posting::Purpose::FundingPrincipal &&
+            extra.postings[0].accountId == 1 && extra.postings[0].toAccountId == 2 &&
+            extra.postings[0].amount == 100000, "Extra payment funding transfer");
+        check(extra.postings[1].type == Posting::Type::Withdrawal &&
+            extra.postings[1].purpose == Posting::Purpose::PrincipalExpense &&
+            extra.postings[1].accountId == 2 && extra.postings[1].amount == 100000,
+            "Extra payment clears the technical account");
+    }
     const auto onlyInterest = planClearingPayment(1, 2, 50000, {0, 5000});
     check(onlyInterest.postings.size() == 1 &&
         onlyInterest.remainingPrincipal == 50000, "Interest-only payment");
